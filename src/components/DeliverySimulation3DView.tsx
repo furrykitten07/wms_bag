@@ -8,10 +8,6 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { Water } from "three/examples/jsm/objects/Water.js";
 import { Sky } from "three/examples/jsm/objects/Sky.js";
-import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
-import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Play,
@@ -30,8 +26,7 @@ import {
   Sparkles,
   Gauge,
   Box,
-  Compass,
-  Layers
+  Compass
 } from "lucide-react";
 
 type CameraPreset = "OVERVIEW" | "WAREHOUSE" | "TRUCK" | "CRANES" | "TUGBOAT";
@@ -519,7 +514,6 @@ export default function DeliverySimulation3DView() {
   const [progress, setProgress] = useState<number>(0.02);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("OVERVIEW");
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>("DAY");
-  const [ultraQuality, setUltraQuality] = useState<boolean>(true);
   const [craneSelection, setCraneSelection] = useState<CraneSelection>("AUTO");
   const [completedCount, setCompletedCount] = useState<number>(12);
   const [activeCraneIdx, setActiveCraneIdx] = useState<number>(1);
@@ -539,7 +533,6 @@ export default function DeliverySimulation3DView() {
     presetJustChanged: true,
     timeOfDay: "DAY" as TimeOfDay,
     timeOfDayDirty: true,
-    ultraQuality: true,
     craneSelection: "AUTO" as CraneSelection,
     autoCraneIdx: 1
   });
@@ -561,10 +554,6 @@ export default function DeliverySimulation3DView() {
     simRef.current.timeOfDay = timeOfDay;
     simRef.current.timeOfDayDirty = true;
   }, [timeOfDay]);
-
-  useEffect(() => {
-    simRef.current.ultraQuality = ultraQuality;
-  }, [ultraQuality]);
 
   useEffect(() => {
     simRef.current.craneSelection = craneSelection;
@@ -639,30 +628,7 @@ export default function DeliverySimulation3DView() {
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
-    // 2. Post-Processing Pipeline (4x MSAA HalfFloat + RenderPass + UnrealBloomPass + OutputPass)
-    const msaaTarget = new THREE.WebGLRenderTarget(width * dpr, height * dpr, {
-      type: THREE.HalfFloatType,
-      samples: 4
-    });
-    const composer = new EffectComposer(renderer, msaaTarget);
-    composer.setPixelRatio(dpr);
-    composer.setSize(width, height);
-
-    const renderPass = new RenderPass(scene, camera);
-    composer.addPass(renderPass);
-
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(width, height),
-      0.22,
-      0.45,
-      0.88
-    );
-    composer.addPass(bloomPass);
-
-    const outputPass = new OutputPass();
-    composer.addPass(outputPass);
-
-    // 3. OrbitControls
+    // 2. OrbitControls
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.055;
@@ -824,7 +790,6 @@ export default function DeliverySimulation3DView() {
       sunLight.intensity = presets.sunInt;
       hemiLight.intensity = presets.hemiInt;
       renderer.toneMappingExposure = presets.exposure;
-      bloomPass.strength = presets.bloom;
 
       water.material.uniforms.sunDirection.value.copy(sunVec).normalize();
       water.material.uniforms.sunColor.value.set(presets.sunColor);
@@ -2690,13 +2655,7 @@ export default function DeliverySimulation3DView() {
       }
 
       controls.update();
-
-      // J. Render via Post-Processing EffectComposer (Ultra PBR) or Direct Renderer
-      if (simRef.current.ultraQuality) {
-        composer.render();
-      } else {
-        renderer.render(scene, camera);
-      }
+      renderer.render(scene, camera);
 
       // K. Throttled Telemetry Sync
       if (
@@ -2731,8 +2690,6 @@ export default function DeliverySimulation3DView() {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      composer.setSize(w, h);
-      bloomPass.resolution.set(w, h);
     });
     resizeObserver.observe(container);
 
@@ -2749,8 +2706,6 @@ export default function DeliverySimulation3DView() {
       asphaltMap.dispose();
       corrugatedBump.dispose();
       contactAOTex.dispose();
-      composer.dispose();
-      msaaTarget.dispose();
       scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry?.dispose();
@@ -2792,29 +2747,15 @@ export default function DeliverySimulation3DView() {
           </div>
           <h1 className="text-base sm:text-lg font-black tracking-tight uppercase font-mono text-white flex items-center gap-2">
             <Ship className="w-5 h-5 text-sky-400" />
-            <span>Simulasi 3D Pengiriman Gudang ke Kapal (Realistic PBR)</span>
+            <span>Simulasi 3D Pengiriman Gudang ke Kapal</span>
           </h1>
           <p className="text-xs text-slate-400">
-            Dilengkapi shader refleksi laut cermin, atmosfer awan fisik HDRI, efek Bloom sinematik, forklift aktif, semi-trailer 6x4, <strong className="text-amber-300">MV. Arimbi Baruna (4 Lattice Crane)</strong> &amp; <strong className="text-orange-300">TB. Bahtera Perkasa</strong>.
+            Dilengkapi shader refleksi laut cermin, atmosfer awan fisik HDRI, forklift aktif, semi-trailer 6x4, <strong className="text-amber-300">MV. Arimbi Baruna (4 Lattice Crane)</strong> &amp; <strong className="text-orange-300">TB. Bahtera Perkasa</strong>.
           </p>
         </div>
 
-        {/* Atmosphere, Shader Quality & Fullscreen Controls */}
+        {/* Atmosphere & Fullscreen Controls */}
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setUltraQuality((q) => !q)}
-            className={`px-3 py-2 rounded-xl border text-xs font-mono font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
-              ultraQuality
-                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                : "bg-slate-800 border-slate-700 text-slate-400"
-            }`}
-            title="Aktifkan/Matikan Post-Processing HDR Bloom & MSAA"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            <span>{ultraQuality ? "Ultra PBR + Bloom" : "Mode Standar"}</span>
-          </button>
-
           <div className="flex items-center gap-1 bg-slate-950/90 p-1 rounded-xl border border-slate-800 text-xs font-mono font-bold">
             {(
               [
