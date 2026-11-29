@@ -25,7 +25,8 @@ import {
   Activity,
   AlertOctagon,
   Warehouse,
-  Eye
+  Eye,
+  Box
 } from "lucide-react";
 import { UserRole, User } from "../types.js";
 
@@ -344,6 +345,23 @@ export default function Sidebar({
         {/* Khusus Role Super Admin: Login & Activity Logs & Mode Maintenance */}
         {(currentUser?.role === UserRole.SUPER_ADMIN || currentUser?.username?.toLowerCase() === "superadmin") && (
           <>
+            <button
+              onClick={() => setCurrentTab("delivery-3d")}
+              className={`flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold tracking-tight transition-all duration-150 cursor-pointer ${
+                currentTab === "delivery-3d"
+                  ? "bg-slate-900 text-sky-300 border border-slate-800 shadow-xs font-bold"
+                  : "text-slate-700 bg-sky-50/70 hover:bg-sky-100/80 border border-sky-200/70"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <Box className={`w-4 h-4 ${currentTab === "delivery-3d" ? "text-sky-400" : "text-sky-600"} shrink-0`} />
+                <span>Simulasi Pengiriman 3D</span>
+              </div>
+              <span className="bg-sky-600 text-white px-1.5 py-0.5 rounded text-[8.5px] font-mono font-black uppercase">
+                3D SIM
+              </span>
+            </button>
+
             <button
               onClick={() => setCurrentTab("critical-spareparts")}
               className={`flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold tracking-tight transition-all duration-150 ${

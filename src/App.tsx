@@ -60,6 +60,7 @@ import MaintenanceAdminView from "./components/MaintenanceAdminView.js";
 import ScheduledMaintenanceModal from "./components/ScheduledMaintenanceModal.js";
 import LoginAndLogsView from "./components/LoginAndLogsView.js";
 import CriticalSparePartsAdminView from "./components/CriticalSparePartsAdminView.js";
+import DeliverySimulation3DView from "./components/DeliverySimulation3DView.js";
 import SessionTimeoutManager from "./components/SessionTimeoutManager.js";
 import LogoutConfirmModal from "./components/LogoutConfirmModal.js";
 import ErrorBoundary from "./components/ErrorBoundary.js";
@@ -1741,6 +1742,11 @@ export default function App() {
               criticalParts={criticalParts}
               onUpdateCriticalParts={setCriticalParts}
             />
+          )}
+
+          {/* Simulasi 3D Pengiriman Gudang ke Kapal (Super Admin only, Standalone) */}
+          {currentTab === "delivery-3d" && isSuperAdmin && (
+            <DeliverySimulation3DView />
           )}
 
         </main>
