@@ -24,7 +24,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  BarChart3,
+  PieChart,
   LineChart,
   Sparkles,
   Flame,
@@ -134,9 +134,11 @@ export default function LedgerView({
 
   // Motion Interactive Chart states
   const [chartPeriod, setChartPeriod] = useState<"DAILY" | "WEEKLY" | "MONTHLY">("DAILY");
-  const [chartStyle, setChartStyle] = useState<"BAR" | "AREA">("BAR");
+  const [chartStyle, setChartStyle] = useState<"COMBO" | "LINE" | "PIE">("COMBO");
   const [chartMetric, setChartMetric] = useState<"BOTH" | "IN" | "OUT">("BOTH");
+  const [pieMode, setPieMode] = useState<"RATIO" | "SOURCE">("RATIO");
   const [hoveredChartIdx, setHoveredChartIdx] = useState<number | null>(null);
+  const [hoveredPieId, setHoveredPieId] = useState<string | null>(null);
   const [legendFocus, setLegendFocus] = useState<"ALL" | "IN" | "OUT">("ALL");
 
   // 1. Build a unified, comprehensive array of movements from all transactions (Inbound, Outbound, Returns, Adjustments)
@@ -348,11 +350,13 @@ export default function LedgerView({
   useEffect(() => {
     setCurrentPage(1);
     setHoveredChartIdx(null);
+    setHoveredPieId(null);
   }, [search, typeFilter, datePreset, startDate, endDate]);
 
   useEffect(() => {
     setHoveredChartIdx(null);
-  }, [chartPeriod, chartStyle, chartMetric]);
+    setHoveredPieId(null);
+  }, [chartPeriod, chartStyle, chartMetric, pieMode]);
 
   // Overall Statistics for KPI Cards
   const stats = useMemo(() => {
@@ -509,6 +513,114 @@ export default function LedgerView({
       activeCount: chartData.length
     };
   }, [chartData, chartMetric]);
+
+  // Pie / Donut Chart Slice Data (Proporsi Masuk vs Keluar or Sumber Transaksi)
+  const pieSlices = useMemo(() => {
+    const rawSlices: Array<{
+      id: string;
+      label: string;
+      shortLabel: string;
+      value: number;
+      color: string;
+      strokeClass: string;
+      badgeClass: string;
+      barClass: string;
+      dotClass: string;
+    }> = [];
+
+    if (pieMode === "RATIO") {
+      rawSlices.push(
+        {
+          id: "IN",
+          label: "Barang Masuk (Inbound)",
+          shortLabel: "Masuk",
+          value: chartSummary.totalIn,
+          color: "#10b981",
+          strokeClass: "stroke-emerald-500",
+          badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
+          barClass: "bg-gradient-to-r from-emerald-600 to-teal-400",
+          dotClass: "bg-emerald-500"
+        },
+        {
+          id: "OUT",
+          label: "Barang Keluar (Outbound)",
+          shortLabel: "Keluar",
+          value: chartSummary.totalOut,
+          color: "#f43f5e",
+          strokeClass: "stroke-rose-500",
+          badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
+          barClass: "bg-gradient-to-r from-rose-600 to-pink-400",
+          dotClass: "bg-rose-500"
+        }
+      );
+    } else {
+      let poIn = 0;
+      let tug10In = 0;
+      let tug8Out = 0;
+
+      filteredMovements.forEach((m) => {
+        if (m.qty_in > 0) {
+          const remarksLower = (m.remarks || "").toLowerCase();
+          const isReturn =
+            m.transaction_type === TransactionType.STOCK_ADJUSTMENT ||
+            remarksLower.includes("tug 10") ||
+            remarksLower.includes("pengembalian");
+          if (isReturn) {
+            tug10In += m.qty_in;
+          } else {
+            poIn += m.qty_in;
+          }
+        }
+        if (m.qty_out > 0) {
+          tug8Out += m.qty_out;
+        }
+      });
+
+      rawSlices.push(
+        {
+          id: "PO",
+          label: "Inbound PO / Receiving",
+          shortLabel: "Inbound PO",
+          value: poIn,
+          color: "#10b981",
+          strokeClass: "stroke-emerald-500",
+          badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
+          barClass: "bg-gradient-to-r from-emerald-600 to-teal-400",
+          dotClass: "bg-emerald-500"
+        },
+        {
+          id: "RETURN",
+          label: "Pengembalian (TUG 10)",
+          shortLabel: "Retur TUG 10",
+          value: tug10In,
+          color: "#0ea5e9",
+          strokeClass: "stroke-sky-500",
+          badgeClass: "bg-sky-50 text-sky-700 border-sky-200",
+          barClass: "bg-gradient-to-r from-sky-600 to-cyan-400",
+          dotClass: "bg-sky-500"
+        },
+        {
+          id: "DISPATCH",
+          label: "Outbound Dispatch (TUG 8)",
+          shortLabel: "Outbound TUG 8",
+          value: tug8Out,
+          color: "#f43f5e",
+          strokeClass: "stroke-rose-500",
+          badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
+          barClass: "bg-gradient-to-r from-rose-600 to-pink-400",
+          dotClass: "bg-rose-500"
+        }
+      );
+    }
+
+    const total = rawSlices.reduce((sum, s) => sum + s.value, 0);
+    const slices = rawSlices.map((s) => ({
+      ...s,
+      pct: total > 0 ? (s.value / total) * 100 : 0
+    }));
+
+    return { slices, total };
+  }, [pieMode, chartSummary.totalIn, chartSummary.totalOut, filteredMovements]);
 
   // Pagination calculation
   const totalPages = Math.max(1, Math.ceil(filteredMovements.length / itemsPerPage));
@@ -787,7 +899,7 @@ export default function LedgerView({
                 )}
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Perbandingan volume fisik Inbound / Retur masuk (hijau) dan Outbound / Dispatch keluar (merah rose) sesuai filter audit.
+                Diagram garis (Line) tren waktu dan diagram lingkaran (Pie) komposisi Inbound (hijau) vs Outbound (merah rose) sesuai filter audit.
               </p>
             </div>
           </div>
@@ -821,17 +933,17 @@ export default function LedgerView({
               })}
             </div>
 
-            {/* Style Switcher: Batang / Kurva */}
+            {/* Style Switcher: Line + Pie / Line / Pie */}
             <div className="flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl text-xs font-mono font-bold border border-slate-200/60">
               <button
                 type="button"
-                onClick={() => setChartStyle("BAR")}
+                onClick={() => setChartStyle("COMBO")}
                 className={`relative px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
-                  chartStyle === "BAR" ? "text-slate-900" : "text-slate-500 hover:text-slate-800"
+                  chartStyle === "COMBO" ? "text-slate-900" : "text-slate-500 hover:text-slate-800"
                 }`}
-                title="Mode Grafik Batang"
+                title="Tampilkan Diagram Line dan Pie secara berdampingan"
               >
-                {chartStyle === "BAR" && (
+                {chartStyle === "COMBO" && (
                   <motion.div
                     layoutId="ledgerChartStylePill"
                     className="absolute inset-0 bg-white rounded-lg shadow-xs border border-slate-200/80"
@@ -839,20 +951,20 @@ export default function LedgerView({
                   />
                 )}
                 <span className="relative z-10 flex items-center gap-1.5">
-                  <BarChart3 className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Batang</span>
+                  <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Line + Pie</span>
                 </span>
               </button>
 
               <button
                 type="button"
-                onClick={() => setChartStyle("AREA")}
+                onClick={() => setChartStyle("LINE")}
                 className={`relative px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
-                  chartStyle === "AREA" ? "text-slate-900" : "text-slate-500 hover:text-slate-800"
+                  chartStyle === "LINE" ? "text-slate-900" : "text-slate-500 hover:text-slate-800"
                 }`}
-                title="Mode Grafik Kurva Spline Halus"
+                title="Tampilan Fokus Diagram Line"
               >
-                {chartStyle === "AREA" && (
+                {chartStyle === "LINE" && (
                   <motion.div
                     layoutId="ledgerChartStylePill"
                     className="absolute inset-0 bg-white rounded-lg shadow-xs border border-slate-200/80"
@@ -860,8 +972,29 @@ export default function LedgerView({
                   />
                 )}
                 <span className="relative z-10 flex items-center gap-1.5">
-                  <LineChart className="w-3.5 h-3.5 text-rose-600" />
-                  <span>Kurva</span>
+                  <LineChart className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Line</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setChartStyle("PIE")}
+                className={`relative px-2.5 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  chartStyle === "PIE" ? "text-slate-900" : "text-slate-500 hover:text-slate-800"
+                }`}
+                title="Tampilan Fokus Diagram Pie"
+              >
+                {chartStyle === "PIE" && (
+                  <motion.div
+                    layoutId="ledgerChartStylePill"
+                    className="absolute inset-0 bg-white rounded-lg shadow-xs border border-slate-200/80"
+                    transition={{ type: "spring", stiffness: 420, damping: 30 }}
+                  />
+                )}
+                <span className="relative z-10 flex items-center gap-1.5">
+                  <PieChart className="w-3.5 h-3.5 text-rose-600" />
+                  <span>Pie</span>
                 </span>
               </button>
             </div>
@@ -962,185 +1095,17 @@ export default function LedgerView({
               </div>
             </div>
 
-            {/* Chart Visualization Stage */}
-            <div className="pt-2">
+            {/* Chart Visualization Stage: Dual Motion Line + Pie */}
+            <div className={`pt-1 ${chartStyle === "COMBO" ? "grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch" : "w-full"}`}>
 
-              {/* MODE 1: BAR CHART */}
-              {chartStyle === "BAR" && (
-                <div className="h-64 sm:h-72 flex items-end gap-1.5 sm:gap-3 pl-16 pr-2 pb-6 border-b border-slate-200/90 relative">
-                  {/* Horizontal Reference Grid Lines */}
-                  <div className="absolute inset-x-0 top-0 border-t border-slate-200/70 text-[10px] font-mono text-slate-400 flex items-center justify-between pointer-events-none">
-                    <span className="bg-white pr-1.5 font-bold text-slate-500">{maxChartVal.toLocaleString("id-ID")} Unit</span>
-                    <span className="text-slate-300 text-[9px] pr-1">100%</span>
-                  </div>
-                  <div className="absolute inset-x-0 top-1/2 border-t border-dashed border-slate-200/70 text-[10px] font-mono text-slate-400 flex items-center justify-between pointer-events-none">
-                    <span className="bg-white pr-1.5">{Math.round(maxChartVal / 2).toLocaleString("id-ID")} Unit</span>
-                    <span className="text-slate-300 text-[9px] pr-1">50%</span>
-                  </div>
-                  <div className="absolute left-0 bottom-5 text-[10px] font-mono text-slate-400 pointer-events-none bg-white pr-1.5">
-                    0 Unit
-                  </div>
-
-                  {chartData.map((d, idx) => {
-                    const isHovered = hoveredChartIdx === idx;
-                    const inHeightPct = d.inQty > 0 ? Math.min(100, Math.max(5, (d.inQty / maxChartVal) * 86)) : 2;
-                    const outHeightPct = d.outQty > 0 ? Math.min(100, Math.max(5, (d.outQty / maxChartVal) * 86)) : 2;
-                    const totalQty = d.inQty + d.outQty;
-                    const netPeriod = d.inQty - d.outQty;
-                    const isRightEdge = idx >= chartData.length - 2 && chartData.length > 4;
-                    const isLeftEdge = idx <= 1 && chartData.length > 4;
-
-                    return (
-                      <div
-                        key={d.dateKey}
-                        onMouseEnter={() => setHoveredChartIdx(idx)}
-                        onMouseLeave={() => setHoveredChartIdx(null)}
-                        className="flex-1 flex flex-col items-center justify-end h-full relative cursor-pointer group py-1 min-w-0"
-                      >
-                        {/* Spring Sliding Hover Backdrop */}
-                        {isHovered && (
-                          <motion.div
-                            layoutId="ledgerHoverBarBackdrop"
-                            className="absolute inset-0 -mx-1 -my-1.5 bg-gradient-to-b from-emerald-50/75 via-slate-50/75 to-rose-50/60 rounded-2xl border border-emerald-200/70 pointer-events-none z-0 shadow-xs"
-                            transition={{ type: "spring", stiffness: 440, damping: 34 }}
-                          />
-                        )}
-
-                        {/* Floating Motion HUD Tooltip */}
-                        <AnimatePresence>
-                          {isHovered && (
-                            <motion.div
-                              initial={{ opacity: 0, y: -6, scale: 0.95 }}
-                              animate={{ opacity: 1, y: 0, scale: 1 }}
-                              exit={{ opacity: 0, y: -6, scale: 0.95 }}
-                              transition={{ type: "spring", stiffness: 400, damping: 28 }}
-                              className={`absolute -top-20 z-30 pointer-events-none bg-slate-900/95 backdrop-blur-md text-white text-[11px] font-mono px-3 py-2 rounded-xl shadow-xl border border-slate-700/80 whitespace-nowrap flex flex-col gap-1 min-w-[185px] ${
-                                isRightEdge ? "right-0" : isLeftEdge ? "left-0" : ""
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-3 text-slate-200 font-bold text-[10.5px]">
-                                <span>📅 {d.fullLabel}</span>
-                                <span className="text-[9.5px] text-slate-400 font-normal">{d.txCount} transaksi</span>
-                              </div>
-                              <div className="flex items-center justify-between gap-3 text-[10px]">
-                                <span className="flex items-center gap-1 text-emerald-300">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                                  Masuk: <strong>+{d.inQty.toLocaleString("id-ID")}</strong>
-                                </span>
-                                <span className="flex items-center gap-1 text-rose-300">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                                  Keluar: <strong>-{d.outQty.toLocaleString("id-ID")}</strong>
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between text-[10px] pt-0.5 border-t border-slate-800">
-                                <span className="text-slate-400">Net Periode:</span>
-                                <span className={`font-bold ${netPeriod >= 0 ? "text-sky-300" : "text-rose-300"}`}>
-                                  {netPeriod >= 0 ? "+" : ""}{netPeriod.toLocaleString("id-ID")} Unit
-                                </span>
-                              </div>
-                              <div className="w-full bg-slate-800 rounded-full h-1 overflow-hidden flex">
-                                <div
-                                  className="bg-emerald-400 h-full transition-all"
-                                  style={{ width: `${totalQty > 0 ? (d.inQty / totalQty) * 100 : 50}%` }}
-                                />
-                                <div
-                                  className="bg-rose-400 h-full transition-all"
-                                  style={{ width: `${totalQty > 0 ? (d.outQty / totalQty) * 100 : 50}%` }}
-                                />
-                              </div>
-                            </motion.div>
-                          )}
-                        </AnimatePresence>
-
-                        {/* Bars Pair Container */}
-                        <div className="w-full flex items-end justify-center gap-1 sm:gap-1.5 h-full pb-1 relative z-10">
-                          {/* Inbound Bar (Emerald) */}
-                          {(chartMetric === "BOTH" || chartMetric === "IN") && (
-                            <motion.div
-                              layout
-                              initial={{ height: 0 }}
-                              animate={{
-                                height: `${inHeightPct}%`,
-                                opacity: legendFocus === "OUT" ? 0.25 : 1
-                              }}
-                              transition={{
-                                type: "spring",
-                                stiffness: 185,
-                                damping: 20,
-                                delay: idx * 0.022
-                              }}
-                              whileHover={{ scaleY: 1.04, originY: 1 }}
-                              className={`w-1/2 max-w-[24px] min-w-[7px] rounded-t-lg relative shadow-xs ${
-                                d.inQty > 0
-                                  ? "bg-gradient-to-t from-emerald-600 via-emerald-500 to-teal-400 shadow-emerald-500/20"
-                                  : "bg-emerald-200/70"
-                              }`}
-                            >
-                              {d.inQty > 0 && (
-                                <>
-                                  <div className="absolute top-0 inset-x-0 h-1 bg-emerald-200/80 rounded-t-lg" />
-                                  <span className="opacity-0 group-hover:opacity-100 transition-opacity absolute -top-4 left-1/2 -translate-x-1/2 text-[9px] font-mono font-bold text-emerald-700 bg-emerald-50/95 border border-emerald-200/70 px-1 rounded shadow-2xs pointer-events-none">
-                                    {d.inQty}
-                                  </span>
-                                </>
-                              )}
-                            </motion.div>
-                          )}
-
-                          {/* Outbound Bar (Rose) */}
-                          {(chartMetric === "BOTH" || chartMetric === "OUT") && (
-                            <motion.div
-                              layout
-                              initial={{ height: 0 }}
-                              animate={{
-                                height: `${outHeightPct}%`,
-                                opacity: legendFocus === "IN" ? 0.25 : 1
-                              }}
-                              transition={{
-                                type: "spring",
-                                stiffness: 185,
-                                damping: 20,
-                                delay: idx * 0.022 + 0.015
-                              }}
-                              whileHover={{ scaleY: 1.04, originY: 1 }}
-                              className={`w-1/2 max-w-[24px] min-w-[7px] rounded-t-lg relative shadow-xs ${
-                                d.outQty > 0
-                                  ? "bg-gradient-to-t from-rose-600 via-rose-500 to-pink-400 shadow-rose-500/20"
-                                  : "bg-rose-200/70"
-                              }`}
-                            >
-                              {d.outQty > 0 && (
-                                <>
-                                  <div className="absolute top-0 inset-x-0 h-1 bg-rose-200/80 rounded-t-lg" />
-                                  <span className="opacity-0 group-hover:opacity-100 transition-opacity absolute -top-4 left-1/2 -translate-x-1/2 text-[9px] font-mono font-bold text-rose-700 bg-rose-50/95 border border-rose-200/70 px-1 rounded shadow-2xs pointer-events-none">
-                                    {d.outQty}
-                                  </span>
-                                </>
-                              )}
-                            </motion.div>
-                          )}
-                        </div>
-
-                        {/* X-Axis Period Label */}
-                        <span className={`text-[9.5px] sm:text-[10.5px] font-mono transition-colors mt-2 text-center truncate w-full relative z-10 ${
-                          isHovered ? "text-slate-900 font-extrabold" : "text-slate-500 font-medium"
-                        }`}>
-                          {d.dateLabel}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* MODE 2: SMOOTH MONOTONE SPLINE AREA CHART */}
-              {chartStyle === "AREA" && (() => {
+              {/* DIAGRAM GARIS (MOTION LINE CHART) */}
+              {(chartStyle === "COMBO" || chartStyle === "LINE") && (() => {
                 const width = 1000;
-                const height = 250;
+                const height = 260;
                 const paddingLeft = 65;
                 const paddingRight = 28;
-                const paddingTop = 20;
-                const paddingBottom = 45;
+                const paddingTop = 22;
+                const paddingBottom = 46;
                 const plotWidth = width - paddingLeft - paddingRight;
                 const plotHeight = height - paddingTop - paddingBottom;
                 const baselineY = paddingTop + plotHeight;
@@ -1171,274 +1136,520 @@ export default function LedgerView({
                   : 50;
 
                 return (
-                  <div className="w-full relative h-64 sm:h-72">
-                    {/* Floating HUD Tooltip in Area Mode */}
-                    <AnimatePresence>
-                      {activeDatum && (
-                        <motion.div
-                          initial={{ opacity: 0, y: -6, scale: 0.95 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={{ opacity: 0, y: -6, scale: 0.95 }}
-                          transition={{ type: "spring", stiffness: 400, damping: 28 }}
-                          style={{ left: `${activeXPct}%` }}
-                          className="absolute -top-3 -translate-x-1/2 z-30 pointer-events-none bg-slate-900/95 backdrop-blur-md text-white text-[11px] font-mono px-3.5 py-2 rounded-xl shadow-xl border border-slate-700/80 whitespace-nowrap flex flex-col gap-0.5"
-                        >
-                          <div className="flex items-center justify-between gap-4 text-slate-200 font-bold text-[10.5px]">
-                            <span>📅 {activeDatum.fullLabel}</span>
-                            <span className="text-[9.5px] text-slate-400 font-normal">{activeDatum.txCount} transaksi</span>
-                          </div>
-                          <div className="flex items-center gap-3 text-[10.5px]">
-                            <span className="text-emerald-300">
-                              Masuk: <strong>+{activeDatum.inQty.toLocaleString("id-ID")}</strong>
-                            </span>
-                            <span className="text-rose-300">
-                              Keluar: <strong>-{activeDatum.outQty.toLocaleString("id-ID")}</strong>
-                            </span>
-                            <span className={`font-bold ${activeDatum.inQty - activeDatum.outQty >= 0 ? "text-sky-300" : "text-rose-300"}`}>
-                              Net: {activeDatum.inQty - activeDatum.outQty >= 0 ? "+" : ""}{(activeDatum.inQty - activeDatum.outQty).toLocaleString("id-ID")}
-                            </span>
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
+                  <div className={`${chartStyle === "COMBO" ? "xl:col-span-8" : "w-full"} bg-slate-50/50 border border-slate-200/70 rounded-2xl p-4 flex flex-col justify-between gap-3`}>
+                    {/* Card Header */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-full bg-gradient-to-tr from-emerald-500 to-rose-500" />
+                        <h3 className="text-xs font-black uppercase tracking-wider font-mono text-slate-800">
+                          Diagram Garis (Tren Pergerakan)
+                        </h3>
+                      </div>
+                      <span className="text-[10px] font-mono font-bold text-slate-500 bg-white border border-slate-200/80 px-2.5 py-0.5 rounded-full">
+                        {chartPeriod === "MONTHLY" ? "Agregasi Bulanan" : chartPeriod === "WEEKLY" ? "Agregasi Mingguan" : "Agregasi Harian"} | {chartData.length} Titik
+                      </span>
+                    </div>
 
-                    <svg
-                      viewBox={`0 0 ${width} ${height}`}
-                      className="w-full h-full overflow-visible"
-                      preserveAspectRatio="none"
-                    >
-                      <defs>
-                        <linearGradient id="ledgerInboundGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#10b981" stopOpacity="0.42" />
-                          <stop offset="80%" stopColor="#14b8a6" stopOpacity="0.06" />
-                          <stop offset="100%" stopColor="#14b8a6" stopOpacity="0" />
-                        </linearGradient>
-                        <linearGradient id="ledgerOutboundGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.38" />
-                          <stop offset="80%" stopColor="#fb7185" stopOpacity="0.06" />
-                          <stop offset="100%" stopColor="#fb7185" stopOpacity="0" />
-                        </linearGradient>
-                      </defs>
+                    {/* Responsive SVG Canvas */}
+                    <div className="w-full relative h-64 sm:h-72">
+                      {/* Floating HUD Tooltip */}
+                      <AnimatePresence>
+                        {activeDatum && (
+                          <motion.div
+                            initial={{ opacity: 0, y: -6, scale: 0.95 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: -6, scale: 0.95 }}
+                            transition={{ type: "spring", stiffness: 400, damping: 28 }}
+                            style={{ left: `${activeXPct}%` }}
+                            className="absolute -top-2 -translate-x-1/2 z-30 pointer-events-none bg-slate-900/95 backdrop-blur-md text-white text-[11px] font-mono px-3.5 py-2 rounded-xl shadow-xl border border-slate-700/80 whitespace-nowrap flex flex-col gap-0.5"
+                          >
+                            <div className="flex items-center justify-between gap-4 text-slate-200 font-bold text-[10.5px]">
+                              <span>📅 {activeDatum.fullLabel}</span>
+                              <span className="text-[9.5px] text-slate-400 font-normal">{activeDatum.txCount} transaksi</span>
+                            </div>
+                            <div className="flex items-center gap-3 text-[10.5px]">
+                              <span className="text-emerald-300">
+                                Masuk: <strong>+{activeDatum.inQty.toLocaleString("id-ID")}</strong>
+                              </span>
+                              <span className="text-rose-300">
+                                Keluar: <strong>-{activeDatum.outQty.toLocaleString("id-ID")}</strong>
+                              </span>
+                              <span className={`font-bold ${activeDatum.inQty - activeDatum.outQty >= 0 ? "text-sky-300" : "text-rose-300"}`}>
+                                Net: {activeDatum.inQty - activeDatum.outQty >= 0 ? "+" : ""}{(activeDatum.inQty - activeDatum.outQty).toLocaleString("id-ID")}
+                              </span>
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
 
-                      {/* Horizontal Reference Grid Lines */}
-                      {[0, 0.5, 1].map((pct, gIdx) => {
-                        const y = paddingTop + plotHeight * (1 - pct);
-                        return (
-                          <g key={`ledger-grid-${gIdx}`}>
-                            <line
-                              x1={paddingLeft}
-                              y1={y}
-                              x2={width - paddingRight}
-                              y2={y}
-                              stroke={pct === 0 ? "#cbd5e1" : "#e2e8f0"}
-                              strokeDasharray={pct === 0 ? "none" : "4 4"}
-                              strokeWidth={pct === 0 ? "1.5" : "1"}
-                            />
-                            <text
-                              x={paddingLeft - 10}
-                              y={y + 3.5}
-                              textAnchor="end"
-                              className="text-[10px] font-mono fill-slate-400"
-                            >
-                              {Math.round(maxChartVal * pct).toLocaleString("id-ID")} Unit
-                            </text>
+                      <svg
+                        viewBox={`0 0 ${width} ${height}`}
+                        className="w-full h-full overflow-visible"
+                        preserveAspectRatio="none"
+                      >
+                        <defs>
+                          <linearGradient id="ledgerInboundGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#10b981" stopOpacity="0.4" />
+                            <stop offset="80%" stopColor="#14b8a6" stopOpacity="0.06" />
+                            <stop offset="100%" stopColor="#14b8a6" stopOpacity="0" />
+                          </linearGradient>
+                          <linearGradient id="ledgerOutboundGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#f43f5e" stopOpacity="0.36" />
+                            <stop offset="80%" stopColor="#fb7185" stopOpacity="0.06" />
+                            <stop offset="100%" stopColor="#fb7185" stopOpacity="0" />
+                          </linearGradient>
+                        </defs>
+
+                        {/* Horizontal Reference Grid Lines */}
+                        {[0, 0.5, 1].map((pct, gIdx) => {
+                          const y = paddingTop + plotHeight * (1 - pct);
+                          return (
+                            <g key={`ledger-grid-${gIdx}`}>
+                              <line
+                                x1={paddingLeft}
+                                y1={y}
+                                x2={width - paddingRight}
+                                y2={y}
+                                stroke={pct === 0 ? "#cbd5e1" : "#e2e8f0"}
+                                strokeDasharray={pct === 0 ? "none" : "4 4"}
+                                strokeWidth={pct === 0 ? "1.5" : "1"}
+                              />
+                              <text
+                                x={paddingLeft - 10}
+                                y={y + 3.5}
+                                textAnchor="end"
+                                className="text-[10px] font-mono fill-slate-400"
+                              >
+                                {Math.round(maxChartVal * pct).toLocaleString("id-ID")} Unit
+                              </text>
+                            </g>
+                          );
+                        })}
+
+                        {/* Active Hover Vertical Cursor Guide Line */}
+                        {hoveredChartIdx !== null && chartData[hoveredChartIdx] && (
+                          <motion.line
+                            animate={{ x1: getPointX(hoveredChartIdx), x2: getPointX(hoveredChartIdx) }}
+                            transition={{ type: "spring", stiffness: 380, damping: 32 }}
+                            y1={paddingTop}
+                            y2={baselineY}
+                            stroke="#64748b"
+                            strokeWidth="1.5"
+                            strokeDasharray="3 3"
+                          />
+                        )}
+
+                        {/* Inbound Area & Monotone Line */}
+                        {(chartMetric === "BOTH" || chartMetric === "IN") && (
+                          <g opacity={legendFocus === "OUT" ? 0.2 : 1} className="transition-opacity duration-200">
+                            {chartData.length > 1 && (
+                              <>
+                                <motion.path
+                                  key={`ledger-in-area-${chartPeriod}-${chartMetric}-${chartData.length}`}
+                                  d={inAreaPath}
+                                  fill="url(#ledgerInboundGrad)"
+                                  initial={{ opacity: 0 }}
+                                  animate={{ opacity: 1 }}
+                                  transition={{ duration: 0.5 }}
+                                />
+                                <motion.path
+                                  key={`ledger-in-line-${chartPeriod}-${chartMetric}-${chartData.length}`}
+                                  d={inLinePath}
+                                  fill="none"
+                                  stroke="#059669"
+                                  strokeWidth="3.2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  initial={{ pathLength: 0 }}
+                                  animate={{ pathLength: 1 }}
+                                  transition={{ duration: 0.85, ease: "easeOut" }}
+                                />
+                              </>
+                            )}
+                            {inPoints.map((pt, pIdx) => {
+                              const isActive = hoveredChartIdx === pIdx;
+                              return (
+                                <g key={`ledger-in-pt-${pIdx}`}>
+                                  {isActive && (
+                                    <motion.circle
+                                      cx={pt.x}
+                                      cy={pt.y}
+                                      fill="#10b981"
+                                      initial={{ r: 5, opacity: 0.55 }}
+                                      animate={{ r: [5, 14], opacity: [0.55, 0] }}
+                                      transition={{ repeat: Infinity, duration: 1.5, ease: "easeOut" }}
+                                    />
+                                  )}
+                                  <motion.circle
+                                    cx={pt.x}
+                                    cy={pt.y}
+                                    r={isActive ? 6 : 4}
+                                    className="fill-white stroke-emerald-600"
+                                    strokeWidth={isActive ? 3.5 : 2}
+                                    transition={{ type: "spring", stiffness: 400, damping: 25 }}
+                                  />
+                                </g>
+                              );
+                            })}
                           </g>
-                        );
-                      })}
+                        )}
 
-                      {/* Active Hover Vertical Cursor Guide Line */}
-                      {hoveredChartIdx !== null && chartData[hoveredChartIdx] && (
-                        <motion.line
-                          animate={{ x1: getPointX(hoveredChartIdx), x2: getPointX(hoveredChartIdx) }}
-                          transition={{ type: "spring", stiffness: 380, damping: 32 }}
-                          y1={paddingTop}
-                          y2={baselineY}
-                          stroke="#64748b"
-                          strokeWidth="1.5"
-                          strokeDasharray="3 3"
-                        />
-                      )}
-
-                      {/* Inbound Area & Monotone Spline */}
-                      {(chartMetric === "BOTH" || chartMetric === "IN") && (
-                        <g opacity={legendFocus === "OUT" ? 0.2 : 1} className="transition-opacity duration-200">
-                          {chartData.length > 1 && (
-                            <>
-                              <motion.path
-                                key={`ledger-in-area-${chartPeriod}-${chartMetric}-${chartData.length}`}
-                                d={inAreaPath}
-                                fill="url(#ledgerInboundGrad)"
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                transition={{ duration: 0.5 }}
-                              />
-                              <motion.path
-                                key={`ledger-in-line-${chartPeriod}-${chartMetric}-${chartData.length}`}
-                                d={inLinePath}
-                                fill="none"
-                                stroke="#059669"
-                                strokeWidth="3.2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                initial={{ pathLength: 0 }}
-                                animate={{ pathLength: 1 }}
-                                transition={{ duration: 0.85, ease: "easeOut" }}
-                              />
-                            </>
-                          )}
-                          {inPoints.map((pt, pIdx) => {
-                            const isActive = hoveredChartIdx === pIdx;
-                            return (
-                              <g key={`ledger-in-pt-${pIdx}`}>
-                                {isActive && (
+                        {/* Outbound Area & Monotone Line */}
+                        {(chartMetric === "BOTH" || chartMetric === "OUT") && (
+                          <g opacity={legendFocus === "IN" ? 0.2 : 1} className="transition-opacity duration-200">
+                            {chartData.length > 1 && (
+                              <>
+                                <motion.path
+                                  key={`ledger-out-area-${chartPeriod}-${chartMetric}-${chartData.length}`}
+                                  d={outAreaPath}
+                                  fill="url(#ledgerOutboundGrad)"
+                                  initial={{ opacity: 0 }}
+                                  animate={{ opacity: 1 }}
+                                  transition={{ duration: 0.5 }}
+                                />
+                                <motion.path
+                                  key={`ledger-out-line-${chartPeriod}-${chartMetric}-${chartData.length}`}
+                                  d={outLinePath}
+                                  fill="none"
+                                  stroke="#e11d48"
+                                  strokeWidth="3.2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  initial={{ pathLength: 0 }}
+                                  animate={{ pathLength: 1 }}
+                                  transition={{ duration: 0.85, ease: "easeOut", delay: 0.08 }}
+                                />
+                              </>
+                            )}
+                            {outPoints.map((pt, pIdx) => {
+                              const isActive = hoveredChartIdx === pIdx;
+                              return (
+                                <g key={`ledger-out-pt-${pIdx}`}>
+                                  {isActive && (
+                                    <motion.circle
+                                      cx={pt.x}
+                                      cy={pt.y}
+                                      fill="#f43f5e"
+                                      initial={{ r: 5, opacity: 0.55 }}
+                                      animate={{ r: [5, 14], opacity: [0.55, 0] }}
+                                      transition={{ repeat: Infinity, duration: 1.5, ease: "easeOut", delay: 0.2 }}
+                                    />
+                                  )}
                                   <motion.circle
                                     cx={pt.x}
                                     cy={pt.y}
-                                    fill="#10b981"
-                                    initial={{ r: 5, opacity: 0.55 }}
-                                    animate={{ r: [5, 14], opacity: [0.55, 0] }}
-                                    transition={{ repeat: Infinity, duration: 1.5, ease: "easeOut" }}
+                                    r={isActive ? 6 : 4}
+                                    className="fill-white stroke-rose-600"
+                                    strokeWidth={isActive ? 3.5 : 2}
+                                    transition={{ type: "spring", stiffness: 400, damping: 25 }}
                                   />
-                                )}
-                                <motion.circle
-                                  cx={pt.x}
-                                  cy={pt.y}
-                                  r={isActive ? 6 : 4}
-                                  className="fill-white stroke-emerald-600"
-                                  strokeWidth={isActive ? 3.5 : 2}
-                                  transition={{ type: "spring", stiffness: 400, damping: 25 }}
-                                />
-                              </g>
-                            );
-                          })}
-                        </g>
-                      )}
+                                </g>
+                              );
+                            })}
+                          </g>
+                        )}
 
-                      {/* Outbound Area & Monotone Spline */}
-                      {(chartMetric === "BOTH" || chartMetric === "OUT") && (
-                        <g opacity={legendFocus === "IN" ? 0.2 : 1} className="transition-opacity duration-200">
-                          {chartData.length > 1 && (
-                            <>
-                              <motion.path
-                                key={`ledger-out-area-${chartPeriod}-${chartMetric}-${chartData.length}`}
-                                d={outAreaPath}
-                                fill="url(#ledgerOutboundGrad)"
-                                initial={{ opacity: 0 }}
-                                animate={{ opacity: 1 }}
-                                transition={{ duration: 0.5 }}
-                              />
-                              <motion.path
-                                key={`ledger-out-line-${chartPeriod}-${chartMetric}-${chartData.length}`}
-                                d={outLinePath}
-                                fill="none"
-                                stroke="#e11d48"
-                                strokeWidth="3.2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                initial={{ pathLength: 0 }}
-                                animate={{ pathLength: 1 }}
-                                transition={{ duration: 0.85, ease: "easeOut", delay: 0.08 }}
-                              />
-                            </>
-                          )}
-                          {outPoints.map((pt, pIdx) => {
-                            const isActive = hoveredChartIdx === pIdx;
-                            return (
-                              <g key={`ledger-out-pt-${pIdx}`}>
-                                {isActive && (
-                                  <motion.circle
-                                    cx={pt.x}
-                                    cy={pt.y}
-                                    fill="#f43f5e"
-                                    initial={{ r: 5, opacity: 0.55 }}
-                                    animate={{ r: [5, 14], opacity: [0.55, 0] }}
-                                    transition={{ repeat: Infinity, duration: 1.5, ease: "easeOut", delay: 0.2 }}
-                                  />
-                                )}
-                                <motion.circle
-                                  cx={pt.x}
-                                  cy={pt.y}
-                                  r={isActive ? 6 : 4}
-                                  className="fill-white stroke-rose-600"
-                                  strokeWidth={isActive ? 3.5 : 2}
-                                  transition={{ type: "spring", stiffness: 400, damping: 25 }}
-                                />
-                              </g>
-                            );
-                          })}
-                        </g>
-                      )}
+                        {/* Interactive Hit Zones */}
+                        {chartData.map((_, idx) => (
+                          <rect
+                            key={`ledger-hit-${idx}`}
+                            x={getPointX(idx) - hitWidth / 2}
+                            y={paddingTop - 8}
+                            width={hitWidth}
+                            height={plotHeight + 35}
+                            fill="transparent"
+                            className="cursor-pointer"
+                            onMouseEnter={() => setHoveredChartIdx(idx)}
+                            onMouseLeave={() => setHoveredChartIdx(null)}
+                          />
+                        ))}
 
-                      {/* Interactive Hit Zones */}
-                      {chartData.map((_, idx) => (
-                        <rect
-                          key={`ledger-hit-${idx}`}
-                          x={getPointX(idx) - hitWidth / 2}
-                          y={paddingTop - 8}
-                          width={hitWidth}
-                          height={plotHeight + 35}
-                          fill="transparent"
-                          className="cursor-pointer"
-                          onMouseEnter={() => setHoveredChartIdx(idx)}
-                          onMouseLeave={() => setHoveredChartIdx(null)}
-                        />
-                      ))}
+                        {/* X-Axis Period Labels */}
+                        {chartData.map((d, i) => (
+                          <text
+                            key={`ledger-xlab-${i}`}
+                            x={getPointX(i)}
+                            y={height - 12}
+                            textAnchor="middle"
+                            className={`text-[10px] font-mono cursor-pointer transition-all ${
+                              hoveredChartIdx === i ? "fill-slate-900 font-extrabold" : "fill-slate-500 font-medium"
+                            }`}
+                            onMouseEnter={() => setHoveredChartIdx(i)}
+                            onMouseLeave={() => setHoveredChartIdx(null)}
+                          >
+                            {d.dateLabel}
+                          </text>
+                        ))}
+                      </svg>
+                    </div>
 
-                      {/* X-Axis Period Labels */}
-                      {chartData.map((d, i) => (
-                        <text
-                          key={`ledger-xlab-${i}`}
-                          x={getPointX(i)}
-                          y={height - 12}
-                          textAnchor="middle"
-                          className={`text-[10px] font-mono cursor-pointer transition-all ${
-                            hoveredChartIdx === i ? "fill-slate-900 font-extrabold" : "fill-slate-500 font-medium"
-                          }`}
-                          onMouseEnter={() => setHoveredChartIdx(i)}
-                          onMouseLeave={() => setHoveredChartIdx(null)}
-                        >
-                          {d.dateLabel}
-                        </text>
-                      ))}
-                    </svg>
+                    {/* Interactive Focus Legend Footer */}
+                    <div className="flex flex-wrap items-center justify-center gap-4 pt-3 text-xs font-mono border-t border-slate-200/70">
+                      <button
+                        type="button"
+                        onMouseEnter={() => setLegendFocus("IN")}
+                        onMouseLeave={() => setLegendFocus("ALL")}
+                        onClick={() => setChartMetric(prev => prev === "IN" ? "BOTH" : "IN")}
+                        className={`flex items-center gap-2 cursor-pointer transition-opacity px-2.5 py-1 rounded-xl hover:bg-white ${
+                          legendFocus === "OUT" ? "opacity-30" : "opacity-100"
+                        }`}
+                        title="Sorot untuk fokus atau klik untuk memfilter Barang Masuk"
+                      >
+                        <span className="w-3 h-3 rounded-full bg-gradient-to-tr from-emerald-600 to-teal-400 shadow-2xs shadow-emerald-500/50" />
+                        <span className="text-slate-800 font-bold">
+                          Barang Masuk (+) <span className="text-emerald-600">({chartSummary.totalIn.toLocaleString("id-ID")} Unit)</span>
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onMouseEnter={() => setLegendFocus("OUT")}
+                        onMouseLeave={() => setLegendFocus("ALL")}
+                        onClick={() => setChartMetric(prev => prev === "OUT" ? "BOTH" : "OUT")}
+                        className={`flex items-center gap-2 cursor-pointer transition-opacity px-2.5 py-1 rounded-xl hover:bg-white ${
+                          legendFocus === "IN" ? "opacity-30" : "opacity-100"
+                        }`}
+                        title="Sorot untuk fokus atau klik untuk memfilter Barang Keluar"
+                      >
+                        <span className="w-3 h-3 rounded-full bg-gradient-to-tr from-rose-600 to-pink-400 shadow-2xs shadow-rose-500/50" />
+                        <span className="text-slate-800 font-bold">
+                          Barang Keluar (-) <span className="text-rose-600">({chartSummary.totalOut.toLocaleString("id-ID")} Unit)</span>
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 );
               })()}
 
-              {/* Interactive Focus Legend Footer */}
-              <div className="flex flex-wrap items-center justify-center gap-6 pt-4 text-xs font-mono border-t border-slate-100">
-                <button
-                  type="button"
-                  onMouseEnter={() => setLegendFocus("IN")}
-                  onMouseLeave={() => setLegendFocus("ALL")}
-                  onClick={() => setChartMetric(prev => prev === "IN" ? "BOTH" : "IN")}
-                  className={`flex items-center gap-2 cursor-pointer transition-opacity px-2.5 py-1 rounded-xl hover:bg-slate-50 ${
-                    legendFocus === "OUT" ? "opacity-30" : "opacity-100"
-                  }`}
-                  title="Sorot untuk fokus atau klik untuk memfilter Barang Masuk"
-                >
-                  <span className="w-3 h-3 rounded-full bg-gradient-to-tr from-emerald-600 to-teal-400 shadow-2xs shadow-emerald-500/50" />
-                  <span className="text-slate-800 font-bold">
-                    Barang Masuk / Inbound (+) <span className="text-emerald-600">({chartSummary.totalIn.toLocaleString("id-ID")} Unit)</span>
-                  </span>
-                </button>
+              {/* DIAGRAM PIE / DONUT (KOMPOSISI PERGERAKAN STOK) */}
+              {(chartStyle === "COMBO" || chartStyle === "PIE") && (() => {
+                const radius = 76;
+                const circumference = 2 * Math.PI * radius;
+                const nonZeroSlices = pieSlices.slices.filter((s) => s.value > 0);
+                const segmentGap = nonZeroSlices.length > 1 ? 3 : 0;
 
-                <button
-                  type="button"
-                  onMouseEnter={() => setLegendFocus("OUT")}
-                  onMouseLeave={() => setLegendFocus("ALL")}
-                  onClick={() => setChartMetric(prev => prev === "OUT" ? "BOTH" : "OUT")}
-                  className={`flex items-center gap-2 cursor-pointer transition-opacity px-2.5 py-1 rounded-xl hover:bg-slate-50 ${
-                    legendFocus === "IN" ? "opacity-30" : "opacity-100"
-                  }`}
-                  title="Sorot untuk fokus atau klik untuk memfilter Barang Keluar"
-                >
-                  <span className="w-3 h-3 rounded-full bg-gradient-to-tr from-rose-600 to-pink-400 shadow-2xs shadow-rose-500/50" />
-                  <span className="text-slate-800 font-bold">
-                    Barang Keluar / Outbound (-) <span className="text-rose-600">({chartSummary.totalOut.toLocaleString("id-ID")} Unit)</span>
-                  </span>
-                </button>
-              </div>
+                let cumulativeOffset = 0;
+                const renderedSlices = nonZeroSlices.map((slice) => {
+                  const rawLength = pieSlices.total > 0 ? (slice.value / pieSlices.total) * circumference : 0;
+                  const visibleLength = Math.max(0, rawLength - segmentGap);
+                  const offset = cumulativeOffset;
+                  cumulativeOffset += rawLength;
+                  return {
+                    ...slice,
+                    visibleLength,
+                    offset
+                  };
+                });
+
+                const activeSlice = hoveredPieId
+                  ? pieSlices.slices.find((s) => s.id === hoveredPieId) || null
+                  : null;
+                const topSlice = [...pieSlices.slices].sort((a, b) => b.value - a.value)[0];
+
+                return (
+                  <div className={`${chartStyle === "COMBO" ? "xl:col-span-4" : "w-full"} bg-slate-50/50 border border-slate-200/70 rounded-2xl p-4 flex flex-col justify-between gap-4`}>
+                    {/* Pie Card Header + Mode Toggle */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <PieChart className="w-4 h-4 text-blue-600 shrink-0" />
+                        <h3 className="text-xs font-black uppercase tracking-wider font-mono text-slate-800">
+                          Diagram Pie (Komposisi)
+                        </h3>
+                      </div>
+
+                      <div className="flex items-center gap-1 bg-slate-200/70 p-0.5 rounded-lg text-[10.5px] font-mono font-bold border border-slate-200/80">
+                        {(["RATIO", "SOURCE"] as const).map((mode) => {
+                          const isActive = pieMode === mode;
+                          const label = mode === "RATIO" ? "Proporsi" : "Sumber";
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => setPieMode(mode)}
+                              className={`relative px-2 py-0.5 rounded-md transition-colors cursor-pointer ${
+                                isActive ? "text-slate-900" : "text-slate-500 hover:text-slate-800"
+                              }`}
+                            >
+                              {isActive && (
+                                <motion.div
+                                  layoutId="ledgerPieModePill"
+                                  className="absolute inset-0 bg-white rounded-md shadow-2xs border border-slate-200/80"
+                                  transition={{ type: "spring", stiffness: 420, damping: 30 }}
+                                />
+                              )}
+                              <span className="relative z-10">{label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Pie Body (Side-by-side when focused PIE mode, stacked when COMBO) */}
+                    <div className={chartStyle === "PIE" ? "grid grid-cols-1 md:grid-cols-12 items-center gap-6 py-2" : "flex flex-col gap-4"}>
+                      {/* SVG Donut Ring */}
+                      <div className={`${chartStyle === "PIE" ? "md:col-span-5" : ""} relative flex items-center justify-center`}>
+                        <div className="relative w-44 h-44 sm:w-48 sm:h-48">
+                          <svg viewBox="0 0 220 220" className="w-full h-full overflow-visible">
+                            {/* Track Ring */}
+                            <circle
+                              cx="110"
+                              cy="110"
+                              r={radius}
+                              fill="none"
+                              stroke="#e2e8f0"
+                              strokeWidth="22"
+                            />
+                            <g transform="rotate(-90 110 110)">
+                              {renderedSlices.map((slice, sIdx) => {
+                                const isHovered = hoveredPieId === slice.id;
+                                return (
+                                  <motion.circle
+                                    key={`pie-${pieMode}-${slice.id}`}
+                                    cx="110"
+                                    cy="110"
+                                    r={radius}
+                                    fill="none"
+                                    stroke={slice.color}
+                                    strokeLinecap="butt"
+                                    className="cursor-pointer"
+                                    initial={{
+                                      strokeDasharray: `0 ${circumference}`,
+                                      strokeDashoffset: -slice.offset,
+                                      strokeWidth: 22,
+                                      opacity: 0.9
+                                    }}
+                                    animate={{
+                                      strokeDasharray: `${slice.visibleLength} ${circumference}`,
+                                      strokeDashoffset: -slice.offset,
+                                      strokeWidth: isHovered ? 28 : 22,
+                                      opacity: hoveredPieId && !isHovered ? 0.35 : 1
+                                    }}
+                                    transition={{
+                                      strokeDasharray: { type: "spring", stiffness: 130, damping: 20, delay: sIdx * 0.08 },
+                                      strokeDashoffset: { type: "spring", stiffness: 130, damping: 20 },
+                                      strokeWidth: { type: "spring", stiffness: 360, damping: 24 },
+                                      opacity: { duration: 0.2 }
+                                    }}
+                                    onMouseEnter={() => setHoveredPieId(slice.id)}
+                                    onMouseLeave={() => setHoveredPieId(null)}
+                                    onClick={() => {
+                                      if (pieMode === "RATIO") {
+                                        setChartMetric((prev) =>
+                                          slice.id === "IN"
+                                            ? (prev === "IN" ? "BOTH" : "IN")
+                                            : (prev === "OUT" ? "BOTH" : "OUT")
+                                        );
+                                      }
+                                    }}
+                                  />
+                                );
+                              })}
+                            </g>
+                          </svg>
+
+                          {/* Center Animated Readout */}
+                          <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-5">
+                            <AnimatePresence mode="wait">
+                              {activeSlice ? (
+                                <motion.div
+                                  key={`pie-center-${activeSlice.id}`}
+                                  initial={{ opacity: 0, scale: 0.92 }}
+                                  animate={{ opacity: 1, scale: 1 }}
+                                  exit={{ opacity: 0, scale: 0.92 }}
+                                  transition={{ duration: 0.16 }}
+                                  className="flex flex-col items-center"
+                                >
+                                  <span className="text-[10px] font-mono font-bold uppercase text-slate-500">
+                                    {activeSlice.shortLabel}
+                                  </span>
+                                  <span className="text-2xl font-black font-mono text-slate-900 leading-tight">
+                                    {activeSlice.pct.toFixed(1)}%
+                                  </span>
+                                  <span className="text-[10px] font-mono font-bold text-slate-600 mt-0.5">
+                                    {activeSlice.value.toLocaleString("id-ID")} Unit
+                                  </span>
+                                </motion.div>
+                              ) : (
+                                <motion.div
+                                  key={`pie-center-total-${pieMode}`}
+                                  initial={{ opacity: 0, scale: 0.92 }}
+                                  animate={{ opacity: 1, scale: 1 }}
+                                  exit={{ opacity: 0, scale: 0.92 }}
+                                  transition={{ duration: 0.16 }}
+                                  className="flex flex-col items-center"
+                                >
+                                  <span className="text-[9.5px] font-mono font-bold uppercase tracking-wider text-slate-400">
+                                    TOTAL UNIT
+                                  </span>
+                                  <span className="text-xl font-black font-mono text-slate-900 leading-tight">
+                                    {pieSlices.total.toLocaleString("id-ID")}
+                                  </span>
+                                  {topSlice && pieSlices.total > 0 && (
+                                    <span className={`mt-1 text-[9.5px] font-mono font-bold px-2 py-0.5 rounded-full border ${topSlice.badgeClass}`}>
+                                      {topSlice.shortLabel} {topSlice.pct.toFixed(0)}%
+                                    </span>
+                                  )}
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Interactive Breakdown List */}
+                      <div className={`${chartStyle === "PIE" ? "md:col-span-7" : ""} flex flex-col gap-2`}>
+                        {pieSlices.slices.map((slice) => {
+                          const isHovered = hoveredPieId === slice.id;
+                          return (
+                            <div
+                              key={`pie-item-${slice.id}`}
+                              onMouseEnter={() => setHoveredPieId(slice.id)}
+                              onMouseLeave={() => setHoveredPieId(null)}
+                              onClick={() => {
+                                if (pieMode === "RATIO") {
+                                  setChartMetric((prev) =>
+                                    slice.id === "IN"
+                                      ? (prev === "IN" ? "BOTH" : "IN")
+                                      : (prev === "OUT" ? "BOTH" : "OUT")
+                                  );
+                                }
+                              }}
+                              className={`bg-white border rounded-xl px-3 py-2 transition-all cursor-pointer ${
+                                isHovered
+                                  ? "border-slate-300 shadow-xs scale-[1.01]"
+                                  : "border-slate-200/80 hover:border-slate-300"
+                              } ${hoveredPieId && !isHovered ? "opacity-55" : "opacity-100"}`}
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs font-mono">
+                                <span className="flex items-center gap-2 font-bold text-slate-800 min-w-0 truncate">
+                                  <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${slice.dotClass}`} />
+                                  <span className="truncate">{slice.label}</span>
+                                </span>
+                                <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-md border shrink-0 ${slice.badgeClass}`}>
+                                  {slice.pct.toFixed(1)}%
+                                </span>
+                              </div>
+                              <div className="mt-1.5 flex items-center justify-between gap-3">
+                                <div className="flex-1 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                  <motion.div
+                                    className={`h-full rounded-full ${slice.barClass}`}
+                                    initial={{ width: 0 }}
+                                    animate={{ width: `${Math.min(100, slice.pct)}%` }}
+                                    transition={{ type: "spring", stiffness: 160, damping: 22 }}
+                                  />
+                                </div>
+                                <span className="text-[11px] font-mono font-black text-slate-700 shrink-0">
+                                  {slice.value.toLocaleString("id-ID")} Unit
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
             </div>
           </div>
