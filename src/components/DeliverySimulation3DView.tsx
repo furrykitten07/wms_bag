@@ -53,45 +53,45 @@ interface StageInfo {
 const SIMULATION_STAGES: StageInfo[] = [
   {
     id: 1,
-    label: "1. Pemuatan Forklift di Gudang Merak",
+    label: "1. Side-Loading Kanopi Gudang Merak",
     shortLabel: "Muat Gudang",
-    desc: "Forklift memuat peti suku cadang ke semi-trailer, diawasi petugas loading gudang.",
-    range: [0, 0.14]
+    desc: "Truk berhenti lurus di bawah kanopi drive-through; forklift memuat peti dari samping.",
+    range: [0, 0.13]
   },
   {
     id: 2,
-    label: "2. Konvoi Semi-Trailer ke Dermaga",
+    label: "2. Melaju di Jalur Oval Pelabuhan",
     shortLabel: "Transit Truk",
-    desc: "Traktor 6x4 berbelok mulus dengan gandengan articulated fifth-wheel menuju dermaga.",
-    range: [0.14, 0.38]
+    desc: "Semi-trailer berbelok halus mengikuti tikungan radius lebar menuju dermaga kapal.",
+    range: [0.13, 0.38]
   },
   {
     id: 3,
-    label: "3. Aba-Aba Signalman & Kait Crane",
+    label: "3. Penurunan Hook & Pengaitan Kargo",
     shortLabel: "Kait Crane",
-    desc: "Petugas rigger & signalman mengarahkan penurunan spreader hook tepat ke atas peti.",
-    range: [0.38, 0.50]
+    desc: "Truk berhenti tenang di dermaga sementara crane menurunkan spreader tepat ke atas peti.",
+    range: [0.38, 0.49]
   },
   {
     id: 4,
-    label: "4. Hoisting & Swing Berayun ke Palka",
+    label: "4. Hoisting Tegak & Swing ke Palka",
     shortLabel: "Hoist & Swing",
-    desc: "Lattice crane mengangkat peti menuju palka kapal sementara truk berangkat kembali.",
-    range: [0.50, 0.68]
+    desc: "Peti diangkat lurus melewati pagar kapal lalu diputar mulus ke atas palka terbuka.",
+    range: [0.49, 0.70]
   },
   {
     id: 5,
-    label: "5. Penurunan ke Palka & Pengawalan Kru",
+    label: "5. Penurunan ke Palka MV. Arimbi Baruna",
     shortLabel: "Masuk Palka",
-    desc: "Bosun dek kapal memantau penurunan peti ke dalam palka MV. Arimbi Baruna.",
-    range: [0.68, 0.80]
+    desc: "Peti diturunkan ke dalam palka kapal; armada truk melanjutkan sirkulasi kembali.",
+    range: [0.70, 0.84]
   },
   {
     id: 6,
-    label: "6. Sirkulasi Kontinu 2 Armada",
-    shortLabel: "Loop Kontinu",
-    desc: "Armada kembali mulus lewat jalur lingkar sementara armada berikutnya telah berjalan.",
-    range: [0.80, 1.0]
+    label: "6. Sirkulasi Oval Kembali ke Gudang",
+    shortLabel: "Loop Kembali",
+    desc: "Semi-trailer memutari tikungan timur kembali lurus ke kanopi Gudang Merak tanpa putus.",
+    range: [0.84, 1.0]
   }
 ];
 
@@ -100,7 +100,7 @@ function smooth01(t: number): number {
   return c * c * (3 - 2 * c);
 }
 
-// Extra-silky quintic C2 smootherstep (zero acceleration jerk at start/stop!)
+// Quintic C2 smootherstep: zero velocity & zero acceleration jerk at both endpoints
 function smoother01(t: number): number {
   const c = Math.max(0, Math.min(1, t));
   return c * c * c * (c * (c * 6 - 15) + 10);
@@ -116,6 +116,81 @@ function shortestAngleDiff(from: number, to: number): number {
   let diff = ((to - from + Math.PI) % (Math.PI * 2)) - Math.PI;
   if (diff < -Math.PI) diff += Math.PI * 2;
   return diff;
+}
+
+// ============================================================================
+// EXACT ANALYTICAL STADIUM OVAL TRACK GEOMETRY (ZERO KINKS, TRUE ARC-LENGTH!)
+// ============================================================================
+// North Straight: (28, -23) -> (-28, -23) [56m, heading -X]
+// West Semicircle: center (-28, -8.5), R = 14.5m -> (-28, +6) [45.553m]
+// South Straight (Quay): (-28, +6) -> (+28, +6) [56m, heading +X]
+// East Semicircle: center (+28, -8.5), R = 14.5m -> (+28, -23) [45.553m]
+const OVAL_HALF_STRAIGHT = 28.0;
+const OVAL_STRAIGHT_LEN = OVAL_HALF_STRAIGHT * 2; // 56.0 m
+const OVAL_RADIUS = 14.5;
+const OVAL_CENTER_Z = -8.5;
+const OVAL_NORTH_Z = OVAL_CENTER_Z - OVAL_RADIUS; // -23.0
+const OVAL_SOUTH_Z = OVAL_CENTER_Z + OVAL_RADIUS; // +6.0
+const OVAL_ARC_LEN = Math.PI * OVAL_RADIUS; // 45.55309 m
+const OVAL_TOTAL_LEN = OVAL_STRAIGHT_LEN * 2 + OVAL_ARC_LEN * 2; // 203.10618 m
+
+// Distance offset so s = 0 starts right at the Warehouse Loading Stop (x = -2.25, z = -23.0, heading -X)
+const WAREHOUSE_TRACTOR_STOP_X = -2.25;
+const OVAL_START_OFFSET = OVAL_HALF_STRAIGHT - WAREHOUSE_TRACTOR_STOP_X; // 30.25 m along North Straight
+
+function sampleOvalTrack(
+  distFromWarehouseStop: number,
+  outPos: THREE.Vector3,
+  yLevel: number
+): { yaw: number; curvature: number } {
+  let d = (distFromWarehouseStop + OVAL_START_OFFSET) % OVAL_TOTAL_LEN;
+  if (d < 0) d += OVAL_TOTAL_LEN;
+
+  if (d < OVAL_STRAIGHT_LEN) {
+    // 1. North Straightaway: (28 -> -28, z = -23), heading West (-X, yaw = -pi/2)
+    outPos.set(OVAL_HALF_STRAIGHT - d, yLevel, OVAL_NORTH_Z);
+    return { yaw: -Math.PI / 2, curvature: 0 };
+  }
+  d -= OVAL_STRAIGHT_LEN;
+
+  if (d < OVAL_ARC_LEN) {
+    // 2. West Semicircle: center (-28, -8.5), phi from -pi/2 down to -3pi/2
+    const frac = d / OVAL_ARC_LEN;
+    const phi = -Math.PI / 2 - frac * Math.PI;
+    outPos.set(
+      -OVAL_HALF_STRAIGHT + OVAL_RADIUS * Math.cos(phi),
+      yLevel,
+      OVAL_CENTER_Z + OVAL_RADIUS * Math.sin(phi)
+    );
+    const vx = Math.sin(phi);
+    const vz = -Math.cos(phi);
+    // Smooth curvature entry/exit blend for natural steering wheel turn-in
+    const edgeSoft = Math.sin(Math.min(1, frac * 8) * Math.PI * 0.5) *
+      Math.sin(Math.min(1, (1 - frac) * 8) * Math.PI * 0.5);
+    return { yaw: Math.atan2(vx, vz), curvature: (1 / OVAL_RADIUS) * edgeSoft };
+  }
+  d -= OVAL_ARC_LEN;
+
+  if (d < OVAL_STRAIGHT_LEN) {
+    // 3. South Quay Straightaway: (-28 -> +28, z = +6), heading East (+X, yaw = +pi/2)
+    outPos.set(-OVAL_HALF_STRAIGHT + d, yLevel, OVAL_SOUTH_Z);
+    return { yaw: Math.PI / 2, curvature: 0 };
+  }
+  d -= OVAL_STRAIGHT_LEN;
+
+  // 4. East Semicircle: center (+28, -8.5), phi from +pi/2 down to -pi/2
+  const frac = d / OVAL_ARC_LEN;
+  const phi = Math.PI / 2 - frac * Math.PI;
+  outPos.set(
+    OVAL_HALF_STRAIGHT + OVAL_RADIUS * Math.cos(phi),
+    yLevel,
+    OVAL_CENTER_Z + OVAL_RADIUS * Math.sin(phi)
+  );
+  const vx = Math.sin(phi);
+  const vz = -Math.cos(phi);
+  const edgeSoft = Math.sin(Math.min(1, frac * 8) * Math.PI * 0.5) *
+    Math.sin(Math.min(1, (1 - frac) * 8) * Math.PI * 0.5);
+  return { yaw: Math.atan2(vx, vz), curvature: (1 / OVAL_RADIUS) * edgeSoft };
 }
 
 // ============================================================================
@@ -180,18 +255,18 @@ function createConcreteApronTextures() {
   canvas.height = size;
   const ctx = canvas.getContext("2d")!;
 
-  ctx.fillStyle = "#b8c2cc";
+  ctx.fillStyle = "#bcc6d0";
   ctx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 6500; i++) {
+  for (let i = 0; i < 6000; i++) {
     const rx = (i * 73) % size;
     const ry = (i * 139) % size;
-    const shade = 165 + ((i * 29) % 42);
-    ctx.fillStyle = `rgba(${shade},${shade + 3},${shade + 6},0.28)`;
+    const shade = 170 + ((i * 29) % 38);
+    ctx.fillStyle = `rgba(${shade},${shade + 3},${shade + 6},0.25)`;
     ctx.fillRect(rx, ry, 2, 2);
   }
 
-  ctx.strokeStyle = "rgba(51,65,85,0.46)";
+  ctx.strokeStyle = "rgba(71,85,105,0.4)";
   ctx.lineWidth = 3;
   const step = size / 4;
   for (let g = 0; g <= size; g += step) {
@@ -210,43 +285,14 @@ function createConcreteApronTextures() {
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
-  map.repeat.set(14, 7);
+  map.repeat.set(16, 8);
 
   const bump = new THREE.CanvasTexture(canvas);
   bump.wrapS = THREE.RepeatWrapping;
   bump.wrapT = THREE.RepeatWrapping;
-  bump.repeat.set(14, 7);
+  bump.repeat.set(16, 8);
 
   return { map, bump };
-}
-
-function createAsphaltTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext("2d")!;
-
-  ctx.fillStyle = "#262f3d";
-  ctx.fillRect(0, 0, size, size);
-
-  for (let i = 0; i < 5000; i++) {
-    const x = (i * 97) % size;
-    const y = (i * 53) % size;
-    const v = 30 + ((i * 19) % 34);
-    ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
-    ctx.fillRect(x, y, 2, 2);
-  }
-
-  ctx.fillStyle = "rgba(248,250,252,0.55)";
-  ctx.fillRect(0, 8, size, 4);
-  ctx.fillRect(0, size - 12, size, 4);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  return tex;
 }
 
 function createCorrugatedBumpTexture(repeatsX = 18): THREE.CanvasTexture {
@@ -340,17 +386,94 @@ function createSignTexture(
 }
 
 // ============================================================================
+// CONTINUOUS RIBBON GEOMETRY FOR THE STADIUM OVAL ASPHALT TRACK
+// ============================================================================
+function createOvalRoadRibbonGeometry(
+  roadHalfWidth: number,
+  yOffset: number,
+  segments = 192
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const p = new THREE.Vector3();
+
+  for (let i = 0; i <= segments; i++) {
+    const dist = (i / segments) * OVAL_TOTAL_LEN;
+    const { yaw } = sampleOvalTrack(dist, p, yOffset);
+    // Forward is (sin(yaw), 0, cos(yaw)); Right normal is (cos(yaw), 0, -sin(yaw))
+    const rx = Math.cos(yaw) * roadHalfWidth;
+    const rz = -Math.sin(yaw) * roadHalfWidth;
+
+    positions.push(p.x - rx, yOffset, p.z - rz);
+    positions.push(p.x + rx, yOffset, p.z + rz);
+
+    const vCoord = dist / 6.0;
+    uvs.push(0, vCoord);
+    uvs.push(1, vCoord);
+  }
+
+  for (let i = 0; i < segments; i++) {
+    const a = i * 2;
+    const b = a + 1;
+    const c = a + 2;
+    const d = a + 3;
+    indices.push(a, c, b);
+    indices.push(b, c, d);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createRoadStripedTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+
+  // Dark textured asphalt base
+  ctx.fillStyle = "#252e3d";
+  ctx.fillRect(0, 0, w, h);
+
+  for (let i = 0; i < 4500; i++) {
+    const x = (i * 89) % w;
+    const y = (i * 53) % h;
+    const v = 30 + ((i * 23) % 30);
+    ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Yellow continuous shoulder lines (left & right edges)
+  ctx.fillStyle = "#eab308";
+  ctx.fillRect(10, 0, 6, h);
+  ctx.fillRect(w - 16, 0, 6, h);
+
+  // Crisp white dashed centerline
+  ctx.fillStyle = "#f8fafc";
+  ctx.fillRect(w / 2 - 3, 24, 6, h * 0.52);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+// ============================================================================
 // HIGH-RESOLUTION PARAMETRIC NAVAL BULK CARRIER & ASD TUGBOAT HULLS
 // ============================================================================
 
-/**
- * Generates a sleek, smooth, vertex-colored Handymax Bulk Carrier hull
- * (`MV. Arimbi Baruna`) from x = -36 (cruiser transom stern) to x = +45 (clipper bow)
- * with curved bilges, flared forecastle sheer, skeg stern, and crisp waterline boot-top!
- */
 function createHighDetailVesselHullGeometry(): THREE.BufferGeometry {
-  const numStations = 40;
-  const halfProfilePts = 14; // 29 points around full cross-section for silky curves
+  const numStations = 42;
+  const halfProfilePts = 14;
   const ringCount = halfProfilePts * 2 + 1;
 
   const positions: number[] = [];
@@ -358,92 +481,81 @@ function createHighDetailVesselHullGeometry(): THREE.BufferGeometry {
   const uvs: number[] = [];
   const indices: number[] = [];
 
-  const cBottom = new THREE.Color("#6b1212"); // Deep anti-fouling red
-  const cBoot = new THREE.Color("#b91c1c"); // Waterline boot-top red
-  const cPlimsoll = new THREE.Color("#f1f5f9"); // Crisp white waterline stripe
-  const cTopside = new THREE.Color("#0f1829"); // Marine charcoal-navy steel
+  const cBottom = new THREE.Color("#6b1212");
+  const cBoot = new THREE.Color("#b91c1c");
+  const cPlimsoll = new THREE.Color("#f1f5f9");
+  const cTopside = new THREE.Color("#0f1829");
   const cBulwark = new THREE.Color("#1e293b");
   const tmpCol = new THREE.Color();
 
   for (let i = 0; i < numStations; i++) {
-    const t = i / (numStations - 1); // 0 = stern (-36), 1 = bow tip (+45)
-    const x = -36.0 + t * 81.0;
+    const t = i / (numStations - 1); // 0 = stern (-40), 1 = bow tip (+48) -> 88m impressive vessel!
+    const x = -40.0 + t * 88.0;
 
-    // Longitudinal half-beam envelope (parallel midbody from t=0.18..0.68)
-    let deckBeam = 7.65;
-    let wlBeam = 7.6;
-    let keelBeam = 6.2;
+    let deckBeam = 7.8;
+    let wlBeam = 7.75;
+    let keelBeam = 6.35;
     let yKeel = -2.8;
-    let yDeck = 4.82;
+    let yDeck = 4.85;
     let flare = 0.15;
 
-    if (t < 0.18) {
-      // Cruiser stern overhang & skeg taper
-      const s = t / 0.18; // 0 at stern transom, 1 at aft quarter
+    if (t < 0.17) {
+      const s = t / 0.17;
       const easeS = Math.sin(s * Math.PI * 0.5);
-      deckBeam = 4.4 + (7.65 - 4.4) * Math.pow(easeS, 0.72);
-      wlBeam = 1.6 + (7.6 - 1.6) * Math.pow(easeS, 0.95);
-      keelBeam = 0.25 + (6.2 - 0.25) * Math.pow(s, 1.5);
+      deckBeam = 4.5 + (7.8 - 4.5) * Math.pow(easeS, 0.72);
+      wlBeam = 1.6 + (7.75 - 1.6) * Math.pow(easeS, 0.95);
+      keelBeam = 0.25 + (6.35 - 0.25) * Math.pow(s, 1.5);
       yKeel = THREE.MathUtils.lerp(0.95, -2.8, smooth01(Math.min(1, s * 1.35)));
-      yDeck = 4.82 + Math.pow(1 - s, 2) * 0.55; // Stern sheer rise
+      yDeck = 4.85 + Math.pow(1 - s, 2) * 0.55;
       flare = 0.35 * (1 - s);
-    } else if (t > 0.66) {
-      // Sleek S-curved clipper bow entrance + raised forecastle sheer
-      const b = (t - 0.66) / 0.34; // 0 at forward shoulder, 1 at stem tip
+    } else if (t > 0.68) {
+      const b = (t - 0.68) / 0.32;
       const bowEntrance = Math.cos(b * Math.PI * 0.5);
-      deckBeam = 7.65 * Math.pow(Math.max(0, bowEntrance), 0.68) + 0.06 * (1 - b);
-      wlBeam = 7.6 * Math.pow(Math.max(0, bowEntrance), 1.32);
-      keelBeam = 6.2 * Math.pow(Math.max(0, bowEntrance), 1.95);
-      yDeck = 4.82 + Math.pow(b, 1.55) * 1.72; // Graceful forecastle sheer (+1.72m!)
-      // Rake stem upward near extreme tip above bulbous bow
+      deckBeam = 7.8 * Math.pow(Math.max(0, bowEntrance), 0.68) + 0.06 * (1 - b);
+      wlBeam = 7.75 * Math.pow(Math.max(0, bowEntrance), 1.32);
+      keelBeam = 6.35 * Math.pow(Math.max(0, bowEntrance), 1.95);
+      yDeck = 4.85 + Math.pow(b, 1.55) * 1.78;
       if (b > 0.86) {
         const tipT = (b - 0.86) / 0.14;
-        yKeel = THREE.MathUtils.lerp(-2.5, 1.45, tipT * tipT);
+        yKeel = THREE.MathUtils.lerp(-2.5, 1.5, tipT * tipT);
       } else {
         yKeel = THREE.MathUtils.lerp(-2.8, -2.5, b);
       }
       flare = 0.25 + b * 0.85;
     }
 
-    // Build smooth cross-section from Port Gunwale (-Z) -> Keel (0) -> Starboard Gunwale (+Z)
     for (let j = -halfProfilePts; j <= halfProfilePts; j++) {
       const side = j < 0 ? -1 : j > 0 ? 1 : 0;
-      const u = Math.abs(j) / halfProfilePts; // 0 at center keel, 1 at gunwale
+      const u = Math.abs(j) / halfProfilePts;
 
       let py = yKeel;
       let halfZ = 0;
 
       if (u < 0.32) {
-        // Flat bottom to bilge radius
         const bu = u / 0.32;
         halfZ = keelBeam * bu;
         py = yKeel + Math.pow(bu, 2.2) * 0.28;
       } else {
-        // Rounded bilge turn -> vertical/flared topsides -> gunwale
-        const su = (u - 0.32) / 0.68; // 0 at bilge, 1 at deck gunwale
+        const su = (u - 0.32) / 0.68;
         const bilgeCurve = Math.sin(su * Math.PI * 0.5);
         py = yKeel + 0.28 + (yDeck - (yKeel + 0.28)) * Math.pow(su, 0.92);
         const midZ = keelBeam + (wlBeam - keelBeam) * Math.pow(bilgeCurve, 0.55);
         const topFlare = Math.pow(Math.max(0, su - 0.45) / 0.55, 1.65) * flare;
-        halfZ = THREE.MathUtils.lerp(midZ, deckBeam, Math.pow(su, 1.25)) + topFlare * 0.35;
+        halfZ =
+          THREE.MathUtils.lerp(midZ, deckBeam, Math.pow(su, 1.25)) +
+          topFlare * 0.35;
       }
 
       const pz = side * halfZ;
       positions.push(x, py, pz);
       uvs.push(t * 10, (j + halfProfilePts) / (ringCount - 1));
 
-      // Crisp vertex-painted marine livery along exact world Y waterline!
-      if (py < -0.25) {
-        tmpCol.copy(cBottom);
-      } else if (py < 1.08) {
-        tmpCol.copy(cBoot);
-      } else if (py < 1.26) {
-        tmpCol.copy(cPlimsoll);
-      } else if (py > yDeck - 0.22) {
-        tmpCol.copy(cBulwark);
-      } else {
-        tmpCol.copy(cTopside);
-      }
+      if (py < -0.25) tmpCol.copy(cBottom);
+      else if (py < 1.08) tmpCol.copy(cBoot);
+      else if (py < 1.26) tmpCol.copy(cPlimsoll);
+      else if (py > yDeck - 0.22) tmpCol.copy(cBulwark);
+      else tmpCol.copy(cTopside);
+
       colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
     }
   }
@@ -459,16 +571,14 @@ function createHighDetailVesselHullGeometry(): THREE.BufferGeometry {
     }
   }
 
-  // Cap Transom Stern cleanly
   const sternCenterIdx = positions.length / 3;
-  positions.push(-36.0, 3.2, 0);
+  positions.push(-40.0, 3.2, 0);
   colors.push(cTopside.r, cTopside.g, cTopside.b);
   uvs.push(0, 0.5);
   for (let j = 0; j < ringCount - 1; j++) {
     indices.push(sternCenterIdx, j, j + 1);
   }
 
-  // Cap Continuous Shaped Deck (Port gunwale `j=0` across to Starboard gunwale `j=ringCount-1`!)
   for (let i = 0; i < numStations - 1; i++) {
     const port0 = i * ringCount;
     const port1 = (i + 1) * ringCount;
@@ -487,9 +597,6 @@ function createHighDetailVesselHullGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/**
- * Generates a sleek Damen-style ASD Harbour Tugboat Hull along local Z (-7.5 stern to +8.2 bow)
- */
 function createSmoothTugHullGeometry(): THREE.BufferGeometry {
   const numSt = 24;
   const halfPts = 10;
@@ -504,13 +611,14 @@ function createSmoothTugHullGeometry(): THREE.BufferGeometry {
   const tmp = new THREE.Color();
 
   for (let i = 0; i < numSt; i++) {
-    const t = i / (numSt - 1); // 0 = stern (-7.6), 1 = bow (+8.2)
+    const t = i / (numSt - 1);
     const z = -7.6 + t * 15.8;
 
-    // Stout wide beam with rounded spoon bow and rounded transom stern
     let halfBeam = 3.45;
     if (t < 0.22) {
-      halfBeam = 3.45 * Math.sin((t / 0.22) * Math.PI * 0.5 * 0.88 + 0.12 * Math.PI * 0.5);
+      halfBeam =
+        3.45 *
+        Math.sin((t / 0.22) * Math.PI * 0.5 * 0.88 + 0.12 * Math.PI * 0.5);
     } else if (t > 0.65) {
       const bt = (t - 0.65) / 0.35;
       halfBeam = 3.45 * Math.cos(bt * Math.PI * 0.49);
@@ -523,10 +631,9 @@ function createSmoothTugHullGeometry(): THREE.BufferGeometry {
       const side = j < 0 ? -1 : j > 0 ? 1 : 0;
       const u = Math.abs(j) / halfPts;
       const py = yKeel + (yDeck - yKeel) * Math.pow(u, 1.35);
-      const pz = z;
       const px = side * halfBeam * Math.sin(u * Math.PI * 0.5);
 
-      positions.push(px, py, pz);
+      positions.push(px, py, z);
       if (py < 0.35) tmp.copy(cRed);
       else if (py > yDeck - 0.22 && py < yDeck - 0.08) tmp.copy(cWhite);
       else tmp.copy(cBlack);
@@ -553,7 +660,6 @@ function createSmoothTugHullGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-// Cylinder strut & Lattice Boom helpers
 const _tmpDir = new THREE.Vector3();
 const _tmpMid = new THREE.Vector3();
 const _upVec = new THREE.Vector3(0, 1, 0);
@@ -665,7 +771,7 @@ export default function DeliverySimulation3DView() {
   const [telemetry, setTelemetry] = useState({
     truckSpeedKmh: 0,
     craneSlewDeg: 90,
-    craneRadiusM: 5.5,
+    craneRadiusM: 6.5,
     hitchAngleDeg: 0
   });
 
@@ -753,10 +859,10 @@ export default function DeliverySimulation3DView() {
     const height = container.clientHeight || 640;
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2("#cfe4f7", 0.0021);
+    scene.fog = new THREE.FogExp2("#cfe4f7", 0.002);
 
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 1600);
-    camera.position.set(-54, 34, 64);
+    camera.position.set(-56, 38, 68);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -777,15 +883,15 @@ export default function DeliverySimulation3DView() {
     controls.dampingFactor = 0.055;
     controls.maxPolarAngle = Math.PI * 0.486;
     controls.minDistance = 8;
-    controls.maxDistance = 210;
-    controls.target.set(-3, 5.5, 10);
+    controls.maxDistance = 220;
+    controls.target.set(0, 5.5, 4);
 
     const onUserControlStart = () => {
       simRef.current.presetJustChanged = false;
     };
     controls.addEventListener("start", onUserControlStart);
 
-    // Physical Sky + PMREM Live HDRI Reflections
+    // Physical Sky + PMREM Reflections
     const sky = new Sky();
     sky.scale.setScalar(4500);
     scene.add(sky);
@@ -809,7 +915,7 @@ export default function DeliverySimulation3DView() {
       sunDirection: new THREE.Vector3(),
       sunColor: 0xffffff,
       waterColor: 0x003b5c,
-      distortionScale: 2.5,
+      distortionScale: 2.4,
       fog: true
     });
     water.rotation.x = -Math.PI / 2;
@@ -820,7 +926,7 @@ export default function DeliverySimulation3DView() {
     scene.add(water);
 
     // Lights
-    const hemiLight = new THREE.HemisphereLight("#e0f2fe", "#334155", 0.8);
+    const hemiLight = new THREE.HemisphereLight("#e0f2fe", "#334155", 0.82);
     scene.add(hemiLight);
 
     const sunLight = new THREE.DirectionalLight("#fffbeb", 2.8);
@@ -829,7 +935,7 @@ export default function DeliverySimulation3DView() {
     sunLight.shadow.mapSize.height = 2048;
     sunLight.shadow.camera.near = 10;
     sunLight.shadow.camera.far = 260;
-    const dShadow = 74;
+    const dShadow = 82;
     sunLight.shadow.camera.left = -dShadow;
     sunLight.shadow.camera.right = dShadow;
     sunLight.shadow.camera.top = dShadow;
@@ -948,10 +1054,10 @@ export default function DeliverySimulation3DView() {
     // SHARED MATERIALS & CONTACT AO
     // ==========================================================================
     const APRON_Y = 2.6;
-    const QUAY_Z = 12.0;
+    const QUAY_Z = 14.0;
 
     const concreteTex = createConcreteApronTextures();
-    const asphaltMap = createAsphaltTexture();
+    const roadStripeTex = createRoadStripedTexture();
     const corrugatedBump = createCorrugatedBumpTexture(16);
     const contactAOTex = createContactAOTexture();
 
@@ -1013,7 +1119,7 @@ export default function DeliverySimulation3DView() {
     });
 
     // ==========================================================================
-    // PORT APRON, SEAWALL & SWEEPING CURVED ROAD NETWORK
+    // CLEAN PORT APRON, QUAY SEAWALL & CONTINUOUS STADIUM OVAL ROADWAY
     // ==========================================================================
     const landGroup = new THREE.Group();
     scene.add(landGroup);
@@ -1026,10 +1132,10 @@ export default function DeliverySimulation3DView() {
       metalness: 0.06
     });
     const mainSlab = new THREE.Mesh(
-      new THREE.BoxGeometry(165, 6.8, 78),
+      new THREE.BoxGeometry(175, 6.8, 84),
       concreteApronMat
     );
-    mainSlab.position.set(-2, APRON_Y - 3.4, QUAY_Z - 39);
+    mainSlab.position.set(0, APRON_Y - 3.4, QUAY_Z - 42);
     mainSlab.receiveShadow = true;
     landGroup.add(mainSlab);
 
@@ -1039,22 +1145,22 @@ export default function DeliverySimulation3DView() {
       metalness: 0.12
     });
     const coping = new THREE.Mesh(
-      new THREE.BoxGeometry(165, 0.48, 1.5),
+      new THREE.BoxGeometry(175, 0.48, 1.5),
       copingMat
     );
-    coping.position.set(-2, APRON_Y + 0.08, QUAY_Z - 0.75);
+    coping.position.set(0, APRON_Y + 0.08, QUAY_Z - 0.75);
     coping.receiveShadow = true;
     coping.castShadow = true;
     landGroup.add(coping);
 
     const quayStripe = new THREE.Mesh(
-      new THREE.BoxGeometry(160, 0.06, 0.3),
+      new THREE.BoxGeometry(170, 0.06, 0.3),
       safetyYellowMat
     );
-    quayStripe.position.set(-2, APRON_Y + 0.33, QUAY_Z - 1.32);
+    quayStripe.position.set(0, APRON_Y + 0.33, QUAY_Z - 1.32);
     landGroup.add(quayStripe);
 
-    for (let bx = -54; bx <= 50; bx += 8) {
+    for (let bx = -56; bx <= 56; bx += 8) {
       const fender = new THREE.Mesh(
         new THREE.BoxGeometry(2.35, 2.05, 0.72),
         rubberMat
@@ -1083,69 +1189,26 @@ export default function DeliverySimulation3DView() {
       }
     }
 
-    // Asphalt Road Network (with wide corner fillets for semi-trailer sweep!)
-    const lineWhiteMat = new THREE.MeshBasicMaterial({ color: "#f8fafc" });
-    const addRoadStrip = (
-      x: number,
-      z: number,
-      w: number,
-      d: number,
-      axis: "X" | "Z"
-    ) => {
-      const rTex = asphaltMap.clone();
-      rTex.needsUpdate = true;
-      rTex.repeat.set(axis === "X" ? w / 7 : d / 7, 1);
-      if (axis === "Z") {
-        rTex.center.set(0.5, 0.5);
-        rTex.rotation = Math.PI / 2;
-      }
-      const rMat = new THREE.MeshStandardMaterial({
-        map: rTex,
-        bumpMap: rTex,
-        bumpScale: 0.025,
-        roughness: 0.86,
-        metalness: 0.08
-      });
-      const road = new THREE.Mesh(new THREE.BoxGeometry(w, 0.05, d), rMat);
-      road.position.set(x, APRON_Y + 0.025, z);
-      road.receiveShadow = true;
-      landGroup.add(road);
-
-      if (axis === "X") {
-        for (let dx = -w / 2 + 2.5; dx < w / 2 - 2; dx += 4.4) {
-          const dash = new THREE.Mesh(
-            new THREE.PlaneGeometry(2.1, 0.15),
-            lineWhiteMat
-          );
-          dash.rotation.x = -Math.PI / 2;
-          dash.position.set(x + dx, APRON_Y + 0.06, z);
-          landGroup.add(dash);
-        }
-      } else {
-        for (let dz = -d / 2 + 2.5; dz < d / 2 - 2; dz += 4.4) {
-          const dash = new THREE.Mesh(
-            new THREE.PlaneGeometry(0.15, 2.1),
-            lineWhiteMat
-          );
-          dash.rotation.x = -Math.PI / 2;
-          dash.position.set(x, APRON_Y + 0.06, z + dz);
-          landGroup.add(dash);
-        }
-      }
-    };
-
-    addRoadStrip(-34, -4.5, 8.2, 24.5, "Z");
-    addRoadStrip(0.5, 6.2, 77.5, 8.2, "X");
-    addRoadStrip(35, -1.5, 8.2, 20.5, "Z");
-    addRoadStrip(0.5, -9.8, 77.5, 7.2, "X");
+    // Continuous Sweeping Oval Asphalt Track Mesh (matches truck curve 100%!)
+    const ovalRoadGeo = createOvalRoadRibbonGeometry(4.1, APRON_Y + 0.03, 220);
+    const ovalRoadMat = new THREE.MeshStandardMaterial({
+      map: roadStripeTex,
+      roughness: 0.86,
+      metalness: 0.08,
+      polygonOffset: true,
+      polygonOffsetFactor: -1
+    });
+    const ovalRoadMesh = new THREE.Mesh(ovalRoadGeo, ovalRoadMat);
+    ovalRoadMesh.receiveShadow = true;
+    landGroup.add(ovalRoadMesh);
 
     // ==========================================================================
-    // WAREHOUSE MERAK - PT. BAG + FORKLIFT + CONTAINERS
+    // DRIVE-THROUGH WAREHOUSE MERAK (CENTERED AT x = 0, z = -39) + CANOPY
     // ==========================================================================
     const whGroup = new THREE.Group();
-    whGroup.position.set(-38, APRON_Y, -26);
+    whGroup.position.set(0, APRON_Y, -39.0);
     scene.add(whGroup);
-    addAODecal(whGroup, 0, 0, 0, 34, 23, 0.85);
+    addAODecal(whGroup, 0, 0, 2, 42, 24, 0.85);
 
     const whCladdingMat = new THREE.MeshStandardMaterial({
       color: "#e2e8f0",
@@ -1162,54 +1225,44 @@ export default function DeliverySimulation3DView() {
       metalness: 0.45
     });
 
+    // Main Warehouse Building (36m W x 9.6m H x 16m D -> front wall at z = -31.0)
     const whBody = new THREE.Mesh(
-      new THREE.BoxGeometry(28, 9.4, 18),
+      new THREE.BoxGeometry(36, 9.6, 16),
       whCladdingMat
     );
-    whBody.position.set(0, 4.7, 0);
+    whBody.position.set(0, 4.8, 0);
     whBody.castShadow = true;
     whBody.receiveShadow = true;
     whGroup.add(whBody);
 
-    for (let px = -13.8; px <= 13.8; px += 4.6) {
-      for (const pz of [-9.08, 9.08]) {
-        const col = new THREE.Mesh(
-          new THREE.BoxGeometry(0.38, 9.4, 0.36),
-          darkSteelMat
-        );
-        col.position.set(px, 4.7, pz);
-        col.castShadow = true;
-        whGroup.add(col);
-      }
-    }
-
     const whFascia = new THREE.Mesh(
-      new THREE.BoxGeometry(28.5, 1.4, 18.5),
+      new THREE.BoxGeometry(36.5, 1.45, 16.5),
       bagBlueMat
     );
-    whFascia.position.set(0, 8.6, 0);
+    whFascia.position.set(0, 8.75, 0);
     whGroup.add(whFascia);
 
-    const roofLeft = new THREE.Mesh(
-      new THREE.BoxGeometry(29.4, 0.32, 10.3),
+    // Dual-slope Roof + Spinning Turbines
+    const roofBack = new THREE.Mesh(
+      new THREE.BoxGeometry(37.4, 0.32, 9.2),
       whRoofMat
     );
-    roofLeft.position.set(0, 10.45, -4.65);
-    roofLeft.rotation.x = 0.22;
-    roofLeft.castShadow = true;
-    whGroup.add(roofLeft);
+    roofBack.position.set(0, 10.55, -4.1);
+    roofBack.rotation.x = 0.2;
+    roofBack.castShadow = true;
+    whGroup.add(roofBack);
 
-    const roofRight = new THREE.Mesh(
-      new THREE.BoxGeometry(29.4, 0.32, 10.3),
+    const roofFront = new THREE.Mesh(
+      new THREE.BoxGeometry(37.4, 0.32, 9.2),
       whRoofMat
     );
-    roofRight.position.set(0, 10.45, 4.65);
-    roofRight.rotation.x = -0.22;
-    roofRight.castShadow = true;
-    whGroup.add(roofRight);
+    roofFront.position.set(0, 10.55, 4.1);
+    roofFront.rotation.x = -0.2;
+    roofFront.castShadow = true;
+    whGroup.add(roofFront);
 
     const roofTurbines: THREE.Mesh[] = [];
-    for (let tx = -9; tx <= 9; tx += 6) {
+    for (let tx = -12; tx <= 12; tx += 8) {
       const vent = new THREE.Mesh(
         new THREE.CylinderGeometry(0.52, 0.42, 0.65, 14),
         chromeMat
@@ -1219,48 +1272,68 @@ export default function DeliverySimulation3DView() {
       roofTurbines.push(vent);
     }
 
+    // Drive-Through Steel Loading Canopy overhanging the North Straightaway (z = -31..-18.5)
+    const canopyRoof = new THREE.Mesh(
+      new THREE.BoxGeometry(22.0, 0.36, 12.6),
+      whRoofMat
+    );
+    canopyRoof.position.set(0, 6.65, 14.2);
+    canopyRoof.castShadow = true;
+    whGroup.add(canopyRoof);
+
+    const canopyFascia = new THREE.Mesh(
+      new THREE.BoxGeometry(22.2, 0.55, 12.8),
+      bagBlueMat
+    );
+    canopyFascia.position.set(0, 6.72, 14.2);
+    whGroup.add(canopyFascia);
+
+    // Canopy Support Columns ONLY on the far road edges (z = -28.2 & z = -18.2, completely clear of z = -23.0 road!)
+    for (const cx of [-9.8, 9.8]) {
+      const frontPillar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.22, 0.25, 6.6, 12),
+        darkSteelMat
+      );
+      frontPillar.position.set(cx, 3.3, 20.2); // world z = -39 + 20.2 = -18.8 (outside road!)
+      frontPillar.castShadow = true;
+      whGroup.add(frontPillar);
+
+      const baseGuard = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.38, 0.42, 0.85, 12),
+        safetyYellowMat
+      );
+      baseGuard.position.set(cx, 0.42, 20.2);
+      whGroup.add(baseGuard);
+    }
+
     const whSignTex = createSignTexture(
       "WAREHOUSE MERAK",
-      "PT. PELAYARAN BAHTERA ADHIGUNA | LOGISTICS HUB",
+      "PT. PELAYARAN BAHTERA ADHIGUNA | DRIVE-THROUGH LOADING BAY",
       "#0f172a",
       "#38bdf8"
     );
     const whSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(15.2, 2.85),
+      new THREE.PlaneGeometry(17.5, 2.75),
       new THREE.MeshBasicMaterial({ map: whSignTex })
     );
-    whSign.position.set(-3.2, 6.65, 9.28);
+    whSign.position.set(0, 8.2, 8.32);
     whGroup.add(whSign);
 
+    // Center Loading Bay Cavity (at local x = +2.2 -> matches trailer cargo center x = +2.20!)
     const bayCavity = new THREE.Mesh(
-      new THREE.BoxGeometry(6.4, 5.5, 1.2),
+      new THREE.BoxGeometry(6.8, 5.4, 1.2),
       new THREE.MeshStandardMaterial({
         color: "#1e293b",
         emissive: "#fef3c7",
-        emissiveIntensity: 0.24,
+        emissiveIntensity: 0.28,
         roughness: 0.9
       })
     );
-    bayCavity.position.set(4.0, 2.75, 8.55);
+    bayCavity.position.set(2.2, 2.7, 7.55);
     whGroup.add(bayCavity);
 
-    const bayTop = new THREE.Mesh(
-      new THREE.BoxGeometry(7.0, 0.45, 0.65),
-      safetyYellowMat
-    );
-    bayTop.position.set(4.0, 5.6, 9.1);
-    whGroup.add(bayTop);
-    for (const side of [-1, 1]) {
-      const pil = new THREE.Mesh(
-        new THREE.BoxGeometry(0.45, 5.6, 0.65),
-        safetyYellowMat
-      );
-      pil.position.set(4.0 + side * 3.25, 2.8, 9.1);
-      whGroup.add(pil);
-    }
-
     const shutterDoor = new THREE.Mesh(
-      new THREE.BoxGeometry(6.0, 5.2, 0.16),
+      new THREE.BoxGeometry(6.2, 5.1, 0.16),
       new THREE.MeshStandardMaterial({
         color: "#cbd5e1",
         bumpMap: corrugatedBump,
@@ -1269,127 +1342,108 @@ export default function DeliverySimulation3DView() {
         roughness: 0.32
       })
     );
-    shutterDoor.position.set(4.0, 2.7, 9.08);
+    shutterDoor.position.set(2.2, 2.65, 8.06);
     whGroup.add(shutterDoor);
 
-    // Forklift
+    // Active Side-Loading Forklift (emerges along +Z at x = +2.20 straight to trailer side!)
     const forkliftGroup = new THREE.Group();
-    forkliftGroup.position.set(-34.0, APRON_Y, -19.5);
+    forkliftGroup.position.set(2.2, APRON_Y, -32.2);
     scene.add(forkliftGroup);
 
     const flBody = new THREE.Mesh(
-      new THREE.BoxGeometry(1.45, 1.15, 2.2),
+      new THREE.BoxGeometry(1.42, 1.12, 2.15),
       safetyYellowMat
     );
-    flBody.position.set(0, 0.82, -0.3);
+    flBody.position.set(0, 0.8, -0.3);
     flBody.castShadow = true;
     forkliftGroup.add(flBody);
 
     const flCounterweight = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.72, 0.72, 1.05, 14),
+      new THREE.CylinderGeometry(0.7, 0.7, 1.02, 14),
       darkSteelMat
     );
-    flCounterweight.position.set(0, 0.78, -1.25);
+    flCounterweight.position.set(0, 0.76, -1.22);
     forkliftGroup.add(flCounterweight);
 
-    for (const cx of [-0.62, 0.62]) {
-      for (const cz of [-0.95, 0.55]) {
+    for (const cx of [-0.6, 0.6]) {
+      for (const cz of [-0.92, 0.52]) {
         const post = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.045, 0.045, 1.35, 8),
+          new THREE.CylinderGeometry(0.042, 0.042, 1.32, 8),
           darkSteelMat
         );
-        post.position.set(cx, 1.95, cz);
+        post.position.set(cx, 1.92, cz);
         forkliftGroup.add(post);
       }
     }
     const flRoof = new THREE.Mesh(
-      new THREE.BoxGeometry(1.38, 0.08, 1.65),
+      new THREE.BoxGeometry(1.34, 0.08, 1.6),
       darkSteelMat
     );
-    flRoof.position.set(0, 2.62, -0.2);
+    flRoof.position.set(0, 2.58, -0.2);
     forkliftGroup.add(flRoof);
 
-    for (const mx of [-0.42, 0.42]) {
+    for (const mx of [-0.4, 0.4]) {
       const mast = new THREE.Mesh(
-        new THREE.BoxGeometry(0.12, 2.85, 0.14),
+        new THREE.BoxGeometry(0.11, 2.75, 0.13),
         darkSteelMat
       );
-      mast.position.set(mx, 1.55, 0.92);
+      mast.position.set(mx, 1.5, 0.9);
       forkliftGroup.add(mast);
     }
     const forkCarriage = new THREE.Group();
-    forkCarriage.position.set(0, 1.35, 1.02);
+    forkCarriage.position.set(0, 1.38, 1.0);
     forkliftGroup.add(forkCarriage);
-    for (const fx of [-0.42, 0.42]) {
+    for (const fx of [-0.4, 0.4]) {
       const tine = new THREE.Mesh(
-        new THREE.BoxGeometry(0.14, 0.07, 1.35),
+        new THREE.BoxGeometry(0.13, 0.065, 1.35),
         darkSteelMat
       );
       tine.position.set(fx, 0, 0.62);
       forkCarriage.add(tine);
     }
-    for (const wx of [-0.68, 0.68]) {
-      for (const wz of [-1.05, 0.55]) {
+    for (const wx of [-0.66, 0.66]) {
+      for (const wz of [-1.0, 0.52]) {
         const fw = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.32, 0.32, 0.24, 14),
+          new THREE.CylinderGeometry(0.3, 0.3, 0.22, 14),
           rubberMat
         );
         fw.rotation.z = Math.PI / 2;
-        fw.position.set(wx, 0.32, wz);
+        fw.position.set(wx, 0.3, wz);
         forkliftGroup.add(fw);
       }
     }
 
-    // Security Gatehouse
+    // Security Gatehouse on West Side of North Straightaway (x = -24, z = -17.2)
     const gateGroup = new THREE.Group();
-    gateGroup.position.set(-28.8, APRON_Y, -3.5);
+    gateGroup.position.set(-23.5, APRON_Y, -17.2);
     scene.add(gateGroup);
-    addAODecal(gateGroup, 0, 0, 0, 4.6, 4.6, 0.75);
+    addAODecal(gateGroup, 0, 0, 0, 4.8, 4.8, 0.75);
 
     const booth = new THREE.Mesh(
-      new THREE.BoxGeometry(2.8, 3.1, 2.8),
+      new THREE.BoxGeometry(3.0, 3.1, 3.0),
       whCladdingMat
     );
     booth.position.set(0, 1.55, 0);
     booth.castShadow = true;
     gateGroup.add(booth);
     const boothRoof = new THREE.Mesh(
-      new THREE.BoxGeometry(3.35, 0.3, 3.35),
+      new THREE.BoxGeometry(3.5, 0.3, 3.5),
       bagBlueMat
     );
     boothRoof.position.set(0, 3.2, 0);
     gateGroup.add(boothRoof);
 
-    const barrierPost = new THREE.Mesh(
-      new THREE.BoxGeometry(0.45, 1.25, 0.45),
-      safetyYellowMat
-    );
-    barrierPost.position.set(-1.55, 0.62, 1.1);
-    gateGroup.add(barrierPost);
-
-    const barrierPivot = new THREE.Group();
-    barrierPivot.position.set(-1.55, 1.15, 1.1);
-    gateGroup.add(barrierPivot);
-
-    const barrierArm = new THREE.Mesh(
-      new THREE.BoxGeometry(6.5, 0.14, 0.14),
-      new THREE.MeshStandardMaterial({ color: "#ef4444", roughness: 0.4 })
-    );
-    barrierArm.position.set(-3.25, 0, 0);
-    barrierPivot.add(barrierArm);
-
-    // Corrugated ISO Containers & Light Towers
+    // Neat Flanking ISO Container Stacks (Placed ONLY on West & East Flanks of Warehouse at z = -38, keeping center plaza 100% open!)
     const containerPalette = ["#0369a1", "#c2410c", "#047857", "#1d4ed8", "#b91c1c"];
-    const yardPlacements = [
-      { x: -16, z: -22, tiers: 2 },
-      { x: -2, z: -22, tiers: 3 },
-      { x: 12, z: -22, tiers: 2 },
-      { x: 26, z: -22, tiers: 2 },
-      { x: -12, z: -2.2, tiers: 1 },
-      { x: 4, z: -2.2, tiers: 2 },
-      { x: 18, z: -2.2, tiers: 1 }
+    const flankStacks = [
+      { x: -34, z: -38, tiers: 2 },
+      { x: -48, z: -38, tiers: 3 },
+      { x: 34, z: -38, tiers: 2 },
+      { x: 48, z: -38, tiers: 3 },
+      { x: -54, z: -12, tiers: 2 },
+      { x: 54, z: -12, tiers: 2 }
     ];
-    yardPlacements.forEach((stack, sIdx) => {
+    flankStacks.forEach((stack, sIdx) => {
       addAODecal(landGroup, stack.x, APRON_Y, stack.z, 13.8, 4.4, 0.82);
       for (let t = 0; t < stack.tiers; t++) {
         const cMat = new THREE.MeshStandardMaterial({
@@ -1407,28 +1461,22 @@ export default function DeliverySimulation3DView() {
         cont.castShadow = true;
         cont.receiveShadow = true;
         landGroup.add(cont);
-
-        const doorTrim = new THREE.Mesh(
-          new THREE.BoxGeometry(0.08, 2.52, 2.38),
-          chromeMat
-        );
-        doorTrim.position.set(stack.x + 5.71, APRON_Y + 1.3 + t * 2.62, stack.z);
-        landGroup.add(doorTrim);
       }
     });
 
+    // High-Mast Floodlight Towers at Perimeter Corners
     const towerCoords = [
-      { x: -25, z: 10.4 },
-      { x: 0, z: 10.4 },
-      { x: 25, z: 10.4 },
-      { x: -24, z: -13.5 }
+      { x: -46, z: 11.8 },
+      { x: 46, z: 11.8 },
+      { x: -24, z: -29.0 },
+      { x: 24, z: -29.0 }
     ];
     towerCoords.forEach((tc) => {
       const pole = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.16, 0.34, 17, 12),
+        new THREE.CylinderGeometry(0.16, 0.34, 17.5, 12),
         darkSteelMat
       );
-      pole.position.set(tc.x, APRON_Y + 8.5, tc.z);
+      pole.position.set(tc.x, APRON_Y + 8.75, tc.z);
       pole.castShadow = true;
       landGroup.add(pole);
 
@@ -1439,25 +1487,25 @@ export default function DeliverySimulation3DView() {
       });
       lampEmissiveMats.push(lampMat);
 
-      const head = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.42, 0.95), lampMat);
-      head.position.set(tc.x, APRON_Y + 17.1, tc.z);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.42, 0.95), lampMat);
+      head.position.set(tc.x, APRON_Y + 17.6, tc.z);
       landGroup.add(head);
 
-      const pLight = new THREE.PointLight("#fde68a", 0, 56, 1.5);
-      pLight.position.set(tc.x, APRON_Y + 16.5, tc.z);
+      const pLight = new THREE.PointLight("#fde68a", 0, 62, 1.5);
+      pLight.position.set(tc.x, APRON_Y + 17.0, tc.z);
       scene.add(pLight);
       portNightLights.push(pLight);
     });
 
     // ==========================================================================
-    // HIGH-DETAIL GEARED BULK CARRIER: MV. ARIMBI BARUNA (4 LATTICE CRANES)
+    // GEARED BULK CARRIER: MV. ARIMBI BARUNA (4 LATTICE CRANES)
     // ==========================================================================
-    const VESSEL_X = 4.0;
-    const VESSEL_Z = 23.5;
-    const DECK_H = 4.82;
-    const CRANE_LOCAL_X = [-19.5, -8.5, 2.5, 13.5];
-    const HOLD_LOCAL_X = [-14.0, -3.0, 8.0, 19.0];
-    const BOOM_LEN = 22.0;
+    const VESSEL_X = 2.0;
+    const VESSEL_Z = 24.5;
+    const DECK_H = 4.85;
+    const CRANE_LOCAL_X = [-19.5, -7.5, 4.5, 16.5];
+    const HOLD_LOCAL_X = [-13.5, -1.5, 10.5, 22.5]; // Exactly +6.0m forward of each crane!
+    const BOOM_LEN = 23.2;
 
     const vesselGroup = new THREE.Group();
     vesselGroup.position.set(VESSEL_X, 0, VESSEL_Z);
@@ -1504,28 +1552,25 @@ export default function DeliverySimulation3DView() {
       metalness: 0.55
     });
 
-    // 1. Smooth 40-station Vertex-Painted Naval Hull + Bulbous Bow + Rudder & Propeller
     const shipHullGeo = createHighDetailVesselHullGeometry();
     const shipHullMesh = new THREE.Mesh(shipHullGeo, hullVertexMat);
     shipHullMesh.castShadow = true;
     shipHullMesh.receiveShadow = true;
     vesselGroup.add(shipHullMesh);
 
-    // Streamlined Underwater Bulbous Bow
     const bulb = new THREE.Mesh(
-      new THREE.SphereGeometry(1.45, 20, 16),
+      new THREE.SphereGeometry(1.5, 20, 16),
       hullRedMat
     );
-    bulb.scale.set(2.8, 0.92, 0.82);
-    bulb.position.set(43.2, -0.55, 0);
+    bulb.scale.set(2.9, 0.92, 0.82);
+    bulb.position.set(46.2, -0.55, 0);
     vesselGroup.add(bulb);
 
-    // Stern Rudder & Bronze Propeller
     const rudder = new THREE.Mesh(
-      new THREE.BoxGeometry(2.4, 3.2, 0.28),
+      new THREE.BoxGeometry(2.5, 3.2, 0.28),
       hullRedMat
     );
-    rudder.position.set(-34.2, -1.0, 0);
+    rudder.position.set(-38.0, -1.0, 0);
     vesselGroup.add(rudder);
 
     const bronzeProp = new THREE.Mesh(
@@ -1533,71 +1578,66 @@ export default function DeliverySimulation3DView() {
       craneYellowMat
     );
     bronzeProp.rotation.y = Math.PI / 2;
-    bronzeProp.position.set(-32.2, -1.2, 0);
+    bronzeProp.position.set(-36.0, -1.2, 0);
     vesselGroup.add(bronzeProp);
 
-    // Main Non-Skid Weather Deck Overlay + Port/Starboard Safety Bulwark & Handrails
     const mainDeckOverlay = new THREE.Mesh(
-      new THREE.BoxGeometry(56, 0.14, 14.8),
+      new THREE.BoxGeometry(62, 0.14, 15.1),
       deckGreenMat
     );
-    mainDeckOverlay.position.set(-2.5, DECK_H + 0.05, 0);
+    mainDeckOverlay.position.set(-1.5, DECK_H + 0.05, 0);
     mainDeckOverlay.receiveShadow = true;
     vesselGroup.add(mainDeckOverlay);
 
-    // White Safety Pipe Stanchions & Top Handrails along Deck Edges
     for (const side of [-1, 1]) {
       const topRail = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.04, 0.04, 52, 8),
+        new THREE.CylinderGeometry(0.04, 0.04, 58, 8),
         superstructureMat
       );
       topRail.rotation.z = Math.PI / 2;
-      topRail.position.set(-1, DECK_H + 1.05, side * 7.42);
+      topRail.position.set(0, DECK_H + 1.05, side * 7.55);
       vesselGroup.add(topRail);
 
       const midRail = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.03, 0.03, 52, 8),
+        new THREE.CylinderGeometry(0.03, 0.03, 58, 8),
         superstructureMat
       );
       midRail.rotation.z = Math.PI / 2;
-      midRail.position.set(-1, DECK_H + 0.58, side * 7.42);
+      midRail.position.set(0, DECK_H + 0.58, side * 7.55);
       vesselGroup.add(midRail);
 
-      for (let rx = -26; rx <= 25; rx += 3.2) {
+      for (let rx = -28; rx <= 28; rx += 3.5) {
         const stanchion = new THREE.Mesh(
           new THREE.CylinderGeometry(0.035, 0.035, 1.05, 6),
           superstructureMat
         );
-        stanchion.position.set(rx, DECK_H + 0.54, side * 7.42);
+        stanchion.position.set(rx, DECK_H + 0.54, side * 7.55);
         vesselGroup.add(stanchion);
       }
 
-      // Starboard / Port Deck Fire-Main & Ballast Pipelines
       const deckPipe = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.11, 0.11, 48, 10),
+        new THREE.CylinderGeometry(0.11, 0.11, 54, 10),
         side === 1 ? hullRedMat : deckGreenMat
       );
       deckPipe.rotation.z = Math.PI / 2;
-      deckPipe.position.set(1, DECK_H + 0.24, side * 6.35);
+      deckPipe.position.set(2, DECK_H + 0.24, side * 6.45);
       vesselGroup.add(deckPipe);
     }
 
-    // Forecastle Anchor Windlasses, Recessed Stockless Anchors & Forward Signal Mast
     for (const side of [-1, 1]) {
       const windlass = new THREE.Mesh(
         new THREE.CylinderGeometry(0.55, 0.55, 1.35, 12),
         darkSteelMat
       );
       windlass.rotation.x = Math.PI / 2;
-      windlass.position.set(34.5, DECK_H + 1.15, side * 1.9);
+      windlass.position.set(37.5, DECK_H + 1.2, side * 1.9);
       vesselGroup.add(windlass);
 
-      // Black Stockless Anchor stowed on bow flare
       const anchorFluke = new THREE.Mesh(
         new THREE.BoxGeometry(1.35, 1.55, 0.28),
         darkSteelMat
       );
-      anchorFluke.position.set(39.4, 3.85, side * 3.18);
+      anchorFluke.position.set(42.2, 3.88, side * 3.22);
       anchorFluke.rotation.y = side * 0.42;
       anchorFluke.rotation.z = -0.35;
       vesselGroup.add(anchorFluke);
@@ -1607,20 +1647,11 @@ export default function DeliverySimulation3DView() {
       new THREE.CylinderGeometry(0.12, 0.28, 9.2, 10),
       superstructureMat
     );
-    foreMast.position.set(37.2, DECK_H + 5.4, 0);
+    foreMast.position.set(40.0, DECK_H + 5.5, 0);
     foreMast.rotation.z = 0.08;
     foreMast.castShadow = true;
     vesselGroup.add(foreMast);
 
-    const foreYardarm = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.06, 0.06, 4.4, 8),
-      superstructureMat
-    );
-    foreYardarm.rotation.x = Math.PI / 2;
-    foreYardarm.position.set(37.0, DECK_H + 8.4, 0);
-    vesselGroup.add(foreYardarm);
-
-    // Curved-Bow Nameplates & Draft Marks
     const shipSignTex = createSignTexture(
       "MV. ARIMBI BARUNA",
       "JAKARTA | IMO 9842108 | PT. BAG FLEET",
@@ -1629,15 +1660,14 @@ export default function DeliverySimulation3DView() {
     );
     for (const side of [-1, 1]) {
       const plate = new THREE.Mesh(
-        new THREE.PlaneGeometry(15.5, 2.15),
+        new THREE.PlaneGeometry(16.0, 2.2),
         new THREE.MeshBasicMaterial({ map: shipSignTex })
       );
-      plate.position.set(5.5, 3.25, side * 7.68);
+      plate.position.set(6.5, 3.28, side * 7.82);
       if (side === -1) plate.rotation.y = Math.PI;
       vesselGroup.add(plate);
     }
 
-    // Mooring Hawsers
     const ropeMat = new THREE.MeshStandardMaterial({
       color: "#e2e8f0",
       roughness: 0.75
@@ -1648,17 +1678,17 @@ export default function DeliverySimulation3DView() {
       scene.add(h);
     };
     addHawser(
-      new THREE.Vector3(VESSEL_X - 28, 5.05, VESSEL_Z - 7.1),
-      new THREE.Vector3(-30, APRON_Y + 0.66, QUAY_Z - 0.7)
+      new THREE.Vector3(VESSEL_X - 31, 5.08, VESSEL_Z - 7.1),
+      new THREE.Vector3(-32, APRON_Y + 0.66, QUAY_Z - 0.7)
     );
     addHawser(
-      new THREE.Vector3(VESSEL_X + 33, 5.55, VESSEL_Z - 4.9),
-      new THREE.Vector3(34, APRON_Y + 0.66, QUAY_Z - 0.7)
+      new THREE.Vector3(VESSEL_X + 35, 5.58, VESSEL_Z - 4.9),
+      new THREE.Vector3(40, APRON_Y + 0.66, QUAY_Z - 0.7)
     );
 
-    // 2. Sleek Sloped 5-Tier Aft Accommodation Superstructure + Exterior Gangways
+    // Aft Accommodation Block
     const bridgeGroup = new THREE.Group();
-    bridgeGroup.position.set(-28.2, DECK_H, 0);
+    bridgeGroup.position.set(-31.2, DECK_H, 0);
     vesselGroup.add(bridgeGroup);
 
     const bridgeGlassMat = new THREE.MeshStandardMaterial({
@@ -1685,7 +1715,6 @@ export default function DeliverySimulation3DView() {
       block.receiveShadow = true;
       bridgeGroup.add(block);
 
-      // Wrap-around exterior deck walkway lip + white railing
       const walkLip = new THREE.Mesh(
         new THREE.BoxGeometry(blockW + 1.1, 0.16, blockD + 1.1),
         superstructureMat
@@ -1693,25 +1722,14 @@ export default function DeliverySimulation3DView() {
       walkLip.position.set(xCenter + 0.15, yCenter + 1.22, 0);
       bridgeGroup.add(walkLip);
 
-      // Cabin porthole strip
       const winBand = new THREE.Mesh(
         new THREE.BoxGeometry(blockW + 0.08, 0.42, blockD + 0.08),
         darkSteelMat
       );
       winBand.position.set(xCenter, yCenter + 0.3, 0);
       bridgeGroup.add(winBand);
-
-      // Exterior inclined gangway stair on port side
-      const stair = new THREE.Mesh(
-        new THREE.BoxGeometry(2.6, 0.16, 0.65),
-        darkSteelMat
-      );
-      stair.position.set(xCenter + 1.2, yCenter, -(blockD / 2 + 0.35));
-      stair.rotation.z = 0.68;
-      bridgeGroup.add(stair);
     }
 
-    // Enclosed Navigation Bridge + Angled Forward Windows + Bridge Wings
     const bridgeHouse = new THREE.Mesh(
       new THREE.BoxGeometry(5.5, 2.4, 16.4),
       superstructureMat
@@ -1748,7 +1766,6 @@ export default function DeliverySimulation3DView() {
     stbdNavLight.position.set(-1.1, 11.45, 8.25);
     bridgeGroup.add(stbdNavLight);
 
-    // Davit Lifeboats + VSAT Radomes
     const lifeboatMat = new THREE.MeshStandardMaterial({
       color: "#ea580c",
       roughness: 0.28,
@@ -1772,10 +1789,9 @@ export default function DeliverySimulation3DView() {
       bridgeGroup.add(radome);
     }
 
-    // Raked Aerodynamic Funnel Casing + Exhaust Pipes
     const funnelGroup = new THREE.Group();
     funnelGroup.position.set(-4.3, 12.6, 0);
-    funnelGroup.rotation.z = 0.14; // Sleek aft rake!
+    funnelGroup.rotation.z = 0.14;
     bridgeGroup.add(funnelGroup);
 
     const funnel = new THREE.Mesh(
@@ -1794,15 +1810,6 @@ export default function DeliverySimulation3DView() {
     funnelBand.position.set(0, 0.8, 0);
     funnelGroup.add(funnelBand);
 
-    const funnelCap = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.28, 1.28, 0.45, 20),
-      darkSteelMat
-    );
-    funnelCap.scale.set(1.35, 1, 0.85);
-    funnelCap.position.set(0, 2.8, 0);
-    funnelGroup.add(funnelCap);
-
-    // Radar Mast
     const radarMast = new THREE.Mesh(
       new THREE.CylinderGeometry(0.16, 0.34, 5.4, 10),
       superstructureMat
@@ -1817,7 +1824,7 @@ export default function DeliverySimulation3DView() {
     radarScanner.position.set(-1.0, 17.45, 0);
     bridgeGroup.add(radarScanner);
 
-    // 3. 4 Ribbed Cargo Hold Coamings & MacGregor Hatch Covers
+    // 4 Cargo Holds
     const woodCrateMat = new THREE.MeshStandardMaterial({
       color: "#b45309",
       bumpMap: corrugatedBump,
@@ -1826,10 +1833,10 @@ export default function DeliverySimulation3DView() {
     });
     const holdHatches: THREE.Mesh[] = [];
     HOLD_LOCAL_X.forEach((hx) => {
-      addAODecal(vesselGroup, hx, DECK_H, 0, 9.2, 11.0, 0.65);
+      addAODecal(vesselGroup, hx, DECK_H, 0, 9.4, 11.0, 0.65);
 
       const coaming = new THREE.Mesh(
-        new THREE.BoxGeometry(7.6, 1.5, 9.6),
+        new THREE.BoxGeometry(7.8, 1.5, 9.6),
         coamingRedMat
       );
       coaming.position.set(hx, DECK_H + 0.75, 0);
@@ -1837,7 +1844,6 @@ export default function DeliverySimulation3DView() {
       coaming.receiveShadow = true;
       vesselGroup.add(coaming);
 
-      // Vertical steel stiffener brackets along coaming walls
       for (let sx = -3.2; sx <= 3.2; sx += 1.6) {
         for (const sz of [-4.86, 4.86]) {
           const rib = new THREE.Mesh(
@@ -1850,7 +1856,7 @@ export default function DeliverySimulation3DView() {
       }
 
       const holdPit = new THREE.Mesh(
-        new THREE.BoxGeometry(6.85, 0.22, 8.85),
+        new THREE.BoxGeometry(7.0, 0.22, 8.85),
         new THREE.MeshStandardMaterial({ color: "#090d16", roughness: 0.95 })
       );
       holdPit.position.set(hx, DECK_H + 1.42, 0);
@@ -1864,7 +1870,7 @@ export default function DeliverySimulation3DView() {
       vesselGroup.add(stowed);
 
       const hatchCover = new THREE.Mesh(
-        new THREE.BoxGeometry(3.55, 0.34, 9.25),
+        new THREE.BoxGeometry(3.6, 0.34, 9.25),
         new THREE.MeshStandardMaterial({
           color: "#475569",
           bumpMap: corrugatedBump,
@@ -1879,7 +1885,7 @@ export default function DeliverySimulation3DView() {
       holdHatches.push(hatchCover);
     });
 
-    // 4. 4 Geared Open-Lattice Cranes (#1 - #4)
+    // 4 Open-Lattice Cranes
     interface CraneRig {
       turret: THREE.Group;
       boomPivot: THREE.Group;
@@ -1893,12 +1899,6 @@ export default function DeliverySimulation3DView() {
       hookGroup: THREE.Group;
       slingMeshes: THREE.Mesh[];
       worldX: number;
-      prevTipX: number;
-      prevTipZ: number;
-      swayX: number;
-      swayZ: number;
-      swayVelX: number;
-      swayVelZ: number;
     }
 
     const craneRigs: CraneRig[] = [];
@@ -2052,7 +2052,6 @@ export default function DeliverySimulation3DView() {
       );
       scene.add(luffingRam);
 
-      // Each crane gets its own independent Hoist Cable & Spreader Hook Block!
       const hoistCable = new THREE.Mesh(
         new THREE.CylinderGeometry(1, 1, 1, 8),
         wireSteelMat
@@ -2105,21 +2104,19 @@ export default function DeliverySimulation3DView() {
         hoistCable,
         hookGroup,
         slingMeshes,
-        worldX: VESSEL_X + cx,
-        prevTipX: VESSEL_X + cx + 5.5,
-        prevTipZ: VESSEL_Z,
-        swayX: 0,
-        swayZ: 0,
-        swayVelX: 0,
-        swayVelZ: 0
+        worldX: VESSEL_X + cx
       });
     });
 
     // ==========================================================================
-    // MODERN DAMEN-STYLE ASD HARBOUR TUGBOAT: TB. BAHTERA PERKASA
+    // REALISTIC HARBOUR ASSIST TUGBOAT: TB. BAHTERA PERKASA (STATION-KEEPING!)
     // ==========================================================================
+    // Positioned perpendicular (facing -Z, yaw = Math.PI) gently holding starboard shoulder of MV. Arimbi Baruna!
+    const TUG_BASE_X = VESSEL_X + 20.5;
+    const TUG_BASE_Z = VESSEL_Z + 7.75 + 8.35; // Bow fender touches starboard hull cleanly!
     const tugGroup = new THREE.Group();
-    tugGroup.position.set(22, 0, 41);
+    tugGroup.position.set(TUG_BASE_X, 0, TUG_BASE_Z);
+    tugGroup.rotation.y = Math.PI;
     scene.add(tugGroup);
 
     const tugHullGeo = createSmoothTugHullGeometry();
@@ -2170,7 +2167,6 @@ export default function DeliverySimulation3DView() {
     tugHouse.castShadow = true;
     tugGroup.add(tugHouse);
 
-    // 360-Visibility Sloped Wheelhouse
     const tugBridge = new THREE.Mesh(
       new THREE.CylinderGeometry(1.78, 2.02, 1.85, 16),
       tugCabMat
@@ -2209,15 +2205,15 @@ export default function DeliverySimulation3DView() {
       color: "#e0f2fe",
       alphaMap: wakeTex,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.55,
       depthWrite: false
     });
-    const tugWake = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 14.5), wakeMat);
+    const tugWake = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 13.5), wakeMat);
     tugWake.rotation.x = -Math.PI / 2;
-    tugWake.position.set(0, 0.14, -12.6);
+    tugWake.position.set(0, 0.14, -12.2);
     tugGroup.add(tugWake);
 
-    // Volumetric Exhaust Smoke Puffs
+    // Exhaust Smoke Puffs
     interface SmokePuff {
       mesh: THREE.Mesh;
       mat: THREE.MeshStandardMaterial;
@@ -2231,7 +2227,7 @@ export default function DeliverySimulation3DView() {
         color: "#cbd5e1",
         roughness: 1.0,
         transparent: true,
-        opacity: 0.25
+        opacity: 0.22
       });
       const mesh = new THREE.Mesh(puffGeo, mat);
       scene.add(mesh);
@@ -2244,7 +2240,7 @@ export default function DeliverySimulation3DView() {
     }
 
     // ==========================================================================
-    // ARTICULATED 2-TRUCK FLEET (TRACTOR + FIFTH-WHEEL SEMI-TRAILER + STEERING!)
+    // ARTICULATED 2-TRUCK FLEET (TRACTOR + FIFTH-WHEEL SEMI-TRAILER)
     // ==========================================================================
     interface ArticulatedTruckRig {
       tractorGroup: THREE.Group;
@@ -2261,14 +2257,13 @@ export default function DeliverySimulation3DView() {
       initialized: boolean;
     }
 
-    const TRAILER_WHEELBASE = 6.2; // Distance from kingpin hitch to trailer rear bogie center
-    const CRATE_TRAILER_LOCAL_Z = -3.1; // Center of cargo crate in trailerGroup local space (relative to kingpin at z=0!)
+    const TRAILER_WHEELBASE = 6.2;
+    const CRATE_TRAILER_LOCAL_Z = -3.1;
 
     const createArticulatedTruck = (
       cabMat: THREE.Material,
       crateTitle: string
     ): ArticulatedTruckRig => {
-      // 1. Prime Mover 6x4 Tractor (origin at chassis midpoint, facing +Z)
       const tractorGroup = new THREE.Group();
       scene.add(tractorGroup);
       addAODecal(tractorGroup, 0, 0, 0.3, 3.5, 6.6, 0.72);
@@ -2281,7 +2276,6 @@ export default function DeliverySimulation3DView() {
       tractorChassis.castShadow = true;
       tractorGroup.add(tractorChassis);
 
-      // Fifth-wheel turntable coupler plate at local z = -1.35
       const fifthWheel = new THREE.Mesh(
         new THREE.CylinderGeometry(0.58, 0.62, 0.14, 16),
         darkSteelMat
@@ -2293,7 +2287,6 @@ export default function DeliverySimulation3DView() {
       kingpinNode.position.set(0, 1.12, -1.35);
       tractorGroup.add(kingpinNode);
 
-      // Suspended Cab Group (leans naturally on turns & braking!)
       const cabSuspensionGroup = new THREE.Group();
       cabSuspensionGroup.position.set(0, 1.0, 1.85);
       tractorGroup.add(cabSuspensionGroup);
@@ -2401,7 +2394,6 @@ export default function DeliverySimulation3DView() {
         );
         rim.rotation.z = Math.PI / 2;
         tire.add(rim);
-        // Lug nut bar so wheel spin is clearly visible!
         const hubBar = new THREE.Mesh(
           new THREE.BoxGeometry(0.39, 0.09, 0.42),
           darkSteelMat
@@ -2411,7 +2403,6 @@ export default function DeliverySimulation3DView() {
         return tire;
       };
 
-      // Front Steerable Axle (z = +2.15)
       for (const side of [-1, 1]) {
         const pivot = new THREE.Group();
         pivot.position.set(side * 1.18, 0.52, 2.15);
@@ -2419,7 +2410,6 @@ export default function DeliverySimulation3DView() {
         tractorGroup.add(pivot);
         steerPivots.push(pivot);
       }
-      // Rear Tandem Drive Axles (z = -0.75, -1.95)
       for (const wz of [-0.75, -1.95]) {
         for (const side of [-1, 1]) {
           const wWrap = new THREE.Group();
@@ -2429,7 +2419,7 @@ export default function DeliverySimulation3DView() {
         }
       }
 
-      // 2. Independent 40ft Semi-Trailer (Origin at Kingpin (0,0,0), extends backward to z = -8.2!)
+      // 40ft Flatbed Semi-Trailer
       const trailerGroup = new THREE.Group();
       scene.add(trailerGroup);
       addAODecal(trailerGroup, 0, 0, -3.8, 3.6, 8.8, 0.68);
@@ -2463,7 +2453,6 @@ export default function DeliverySimulation3DView() {
       headboard.position.set(0, 1.95, 0.38);
       trailerGroup.add(headboard);
 
-      // Trailer Rear Bogie Axles (around z = -5.65 & -6.85 -> average -6.25 = TRAILER_WHEELBASE!)
       for (const wz of [-5.6, -6.8]) {
         for (const side of [-1, 1]) {
           const wWrap = new THREE.Group();
@@ -2473,7 +2462,6 @@ export default function DeliverySimulation3DView() {
         }
       }
 
-      // Trailer LED Tail Lights & Rear Underrun Bumper
       const rearBumper = new THREE.Mesh(
         new THREE.BoxGeometry(2.58, 0.22, 0.16),
         safetyYellowMat
@@ -2494,7 +2482,6 @@ export default function DeliverySimulation3DView() {
         trailerGroup.add(tail);
       }
 
-      // 3. Dedicated Cargo Crate for this Truck Cycle
       const cargoCrate = new THREE.Group();
       scene.add(cargoCrate);
 
@@ -2537,9 +2524,9 @@ export default function DeliverySimulation3DView() {
         allWheelSpinners,
         kingpinNode,
         trailerGroup,
-        trailerAxlePos: new THREE.Vector3(-34, APRON_Y, -21),
-        prevTractorPos: new THREE.Vector3(-34, APRON_Y, -12.5),
-        prevYaw: 0,
+        trailerAxlePos: new THREE.Vector3(5.3, APRON_Y, OVAL_NORTH_Z),
+        prevTractorPos: new THREE.Vector3(WAREHOUSE_TRACTOR_STOP_X, APRON_Y, OVAL_NORTH_Z),
+        prevYaw: -Math.PI / 2,
         strobeMat,
         cargoCrate,
         initialized: false
@@ -2552,28 +2539,22 @@ export default function DeliverySimulation3DView() {
     ];
 
     // ==========================================================================
-    // SKELETAL RIGGED HUMAN PORT & SHIP CREW (`Xbot.glb` + AnimationMixer)
+    // 100% PURE MOTION-CAPTURE SKELETAL CREW (ZERO BONE TWISTING, CALM ZONES!)
     // ==========================================================================
-    interface RiggedWorker {
-      role: "SIGNALMAN" | "RIGGER" | "WAREHOUSE" | "DECKHAND" | "INSPECTOR";
+    interface CalmWorker {
       root: THREE.Group;
       mixer: THREE.AnimationMixer;
       idleAction: THREE.AnimationAction | null;
       walkAction: THREE.AnimationAction | null;
-      agreeAction: THREE.AnimationAction | null;
       currentState: "IDLE" | "WALK";
-      headBone: THREE.Object3D | null;
-      neckBone: THREE.Object3D | null;
-      rightArmBone: THREE.Object3D | null;
-      rightForeArmBone: THREE.Object3D | null;
-      leftArmBone: THREE.Object3D | null;
-      spineBone: THREE.Object3D | null;
-      smoothLookYaw: number;
-      smoothLookPitch: number;
-      waveBlend: number;
+      pointA: THREE.Vector3;
+      pointB: THREE.Vector3;
+      lookAtPoint: THREE.Vector3;
+      cycleDuration: number;
+      phaseOffset: number;
     }
 
-    const riggedWorkers: RiggedWorker[] = [];
+    const calmWorkers: CalmWorker[] = [];
     let isDisposed = false;
 
     const gltfLoader = new GLTFLoader();
@@ -2582,87 +2563,94 @@ export default function DeliverySimulation3DView() {
       (gltf) => {
         if (isDisposed) return;
 
-        const workerConfigs: Array<{
-          role: RiggedWorker["role"];
-          suitColor: string;
-          jointColor: string;
-          helmetColor: string;
-          parent: THREE.Object3D;
-          initPos: [number, number, number];
-        }> = [
+        // 5 Dedicated Calm Stations (short 3.5m - 5m walk patrols with long natural idle pauses!)
+        const stations = [
           {
-            role: "SIGNALMAN",
-            suitColor: "#84cc16", // High-vis lime vest
-            jointColor: "#1e293b",
-            helmetColor: "#f8fafc", // White supervisor helmet
-            parent: scene,
-            initPos: [-2.0, APRON_Y, 10.1]
-          },
-          {
-            role: "RIGGER",
-            suitColor: "#f97316", // Safety orange coverall
-            jointColor: "#1e293b",
-            helmetColor: "#facc15", // Yellow hardhat
-            parent: scene,
-            initPos: [-7.5, APRON_Y, 9.6]
-          },
-          {
-            role: "WAREHOUSE",
-            suitColor: "#2563eb", // PT. BAG blue uniform
+            // 1. Warehouse Loading Supervisor (beside Drive-Through Canopy)
+            suitColor: "#2563eb",
             jointColor: "#0f172a",
             helmetColor: "#facc15",
             parent: scene,
-            initPos: [-38.2, APRON_Y, -14.5]
+            pA: new THREE.Vector3(-4.5, APRON_Y, -28.0),
+            pB: new THREE.Vector3(-1.2, APRON_Y, -28.0),
+            look: new THREE.Vector3(1.5, APRON_Y, -23.0),
+            cycle: 18,
+            offset: 0.0
           },
           {
-            role: "DECKHAND",
-            suitColor: "#ea580c", // Marine deck orange coverall
+            // 2. Gate Security Officer (beside Security Gatehouse)
+            suitColor: "#1e3a8a",
+            jointColor: "#0f172a",
+            helmetColor: "#f8fafc",
+            parent: scene,
+            pA: new THREE.Vector3(-20.2, APRON_Y, -18.2),
+            pB: new THREE.Vector3(-20.2, APRON_Y, -19.8),
+            look: new THREE.Vector3(-24.0, APRON_Y, -23.0),
+            cycle: 20,
+            offset: 4.5
+          },
+          {
+            // 3. Quay Banksman West (at Crane #2 safety walkway z = 11.2)
+            suitColor: "#84cc16",
+            jointColor: "#1e293b",
+            helmetColor: "#f8fafc",
+            parent: scene,
+            pA: new THREE.Vector3(-9.5, APRON_Y, 11.2),
+            pB: new THREE.Vector3(-4.5, APRON_Y, 11.2),
+            look: new THREE.Vector3(-5.5, APRON_Y, 6.0),
+            cycle: 19,
+            offset: 2.0
+          },
+          {
+            // 4. Quay Rigger East (at Crane #4 safety walkway z = 11.2)
+            suitColor: "#f97316",
+            jointColor: "#1e293b",
+            helmetColor: "#facc15",
+            parent: scene,
+            pA: new THREE.Vector3(14.0, APRON_Y, 11.2),
+            pB: new THREE.Vector3(19.0, APRON_Y, 11.2),
+            look: new THREE.Vector3(18.5, APRON_Y, 6.0),
+            cycle: 21,
+            offset: 8.0
+          },
+          {
+            // 5. Vessel Deck Bosun (on MV. Arimbi Baruna port walkway)
+            suitColor: "#ea580c",
             jointColor: "#1e293b",
             helmetColor: "#f8fafc",
             parent: vesselGroup,
-            initPos: [-7.5, DECK_H + 0.12, -5.8]
-          },
-          {
-            role: "INSPECTOR",
-            suitColor: "#eab308", // High-vis yellow jacket
-            jointColor: "#1e3a8a",
-            helmetColor: "#f8fafc",
-            parent: scene,
-            initPos: [-8.0, APRON_Y, -5.8]
+            pA: new THREE.Vector3(-6.5, DECK_H + 0.12, -6.0),
+            pB: new THREE.Vector3(2.5, DECK_H + 0.12, -6.0),
+            look: new THREE.Vector3(-1.5, DECK_H + 0.12, 0.0),
+            cycle: 24,
+            offset: 6.0
           }
         ];
 
         const tmpScale = new THREE.Vector3();
 
-        workerConfigs.forEach((cfg) => {
+        stations.forEach((st) => {
           const root = new THREE.Group();
-          root.position.set(cfg.initPos[0], cfg.initPos[1], cfg.initPos[2]);
-          cfg.parent.add(root);
-
+          root.position.copy(st.pA);
+          st.parent.add(root);
           addAODecal(root, 0, 0, 0, 1.35, 1.35, 0.55);
 
           const clonedModel = cloneSkeleton(gltf.scene);
-          clonedModel.scale.setScalar(1.08); // ~1.94m clear industrial visibility
+          clonedModel.scale.setScalar(1.06);
           root.add(clonedModel);
 
           const suitMat = new THREE.MeshStandardMaterial({
-            color: cfg.suitColor,
+            color: st.suitColor,
             roughness: 0.55,
             metalness: 0.1
           });
           const jointMat = new THREE.MeshStandardMaterial({
-            color: cfg.jointColor,
+            color: st.jointColor,
             roughness: 0.65,
             metalness: 0.2
           });
 
           let headBone: THREE.Object3D | null = null;
-          let neckBone: THREE.Object3D | null = null;
-          let rightArmBone: THREE.Object3D | null = null;
-          let rightForeArmBone: THREE.Object3D | null = null;
-          let leftArmBone: THREE.Object3D | null = null;
-          let spineBone: THREE.Object3D | null = null;
-
           clonedModel.traverse((node) => {
             if ((node as THREE.Mesh).isMesh) {
               const m = node as THREE.Mesh;
@@ -2671,22 +2659,15 @@ export default function DeliverySimulation3DView() {
               const oldMat = Array.isArray(m.material)
                 ? m.material[0]
                 : m.material;
-              if (oldMat && /Joints/i.test(oldMat.name)) {
-                m.material = jointMat;
-              } else {
-                m.material = suitMat;
-              }
+              m.material =
+                oldMat && /Joints/i.test(oldMat.name) ? jointMat : suitMat;
             }
             const nm = node.name || "";
-            if (/Head$/i.test(nm) && !/HeadTop/i.test(nm)) headBone = node;
-            else if (/Neck$/i.test(nm)) neckBone = node;
-            else if (/RightArm$/i.test(nm)) rightArmBone = node;
-            else if (/RightForeArm$/i.test(nm)) rightForeArmBone = node;
-            else if (/LeftArm$/i.test(nm)) leftArmBone = node;
-            else if (/Spine1$/i.test(nm)) spineBone = node;
+            if (/Head$/i.test(nm) && !/HeadTop/i.test(nm)) {
+              headBone = node;
+            }
           });
 
-          // Attach 3D Industrial Safety Hardhat directly onto `headBone`!
           if (headBone) {
             root.updateMatrixWorld(true);
             (headBone as THREE.Object3D).getWorldScale(tmpScale);
@@ -2694,12 +2675,10 @@ export default function DeliverySimulation3DView() {
 
             const helmetGroup = new THREE.Group();
             helmetGroup.scale.setScalar(invBoneScale);
-            helmetGroup.position.set(0, 14.5 * (tmpScale.y < 0.1 ? 1 : 0.01) / (tmpScale.y < 0.1 ? 1 : invBoneScale), 0);
-            // Position cleanly on crown in centimeter or meter bone space:
             helmetGroup.position.set(0, 0.145 * invBoneScale, 0.01 * invBoneScale);
 
             const hMat = new THREE.MeshStandardMaterial({
-              color: cfg.helmetColor,
+              color: st.helmetColor,
               roughness: 0.25,
               metalness: 0.15
             });
@@ -2729,76 +2708,56 @@ export default function DeliverySimulation3DView() {
           }
 
           const mixer = new THREE.AnimationMixer(clonedModel);
-          const findClip = (name: string) =>
-            gltf.animations.find(
-              (a) => a.name.toLowerCase() === name.toLowerCase()
-            );
-
-          const idleClip = findClip("idle");
-          const walkClip = findClip("walk");
-          const agreeClip = findClip("agree");
+          const idleClip = gltf.animations.find(
+            (a) => a.name.toLowerCase() === "idle"
+          );
+          const walkClip = gltf.animations.find(
+            (a) => a.name.toLowerCase() === "walk"
+          );
 
           const idleAction = idleClip ? mixer.clipAction(idleClip) : null;
           const walkAction = walkClip ? mixer.clipAction(walkClip) : null;
-          const agreeAction = agreeClip ? mixer.clipAction(agreeClip) : null;
+          if (idleAction) idleAction.play();
 
-          if (idleAction) {
-            idleAction.play();
-          }
-
-          riggedWorkers.push({
-            role: cfg.role,
+          calmWorkers.push({
             root,
             mixer,
             idleAction,
             walkAction,
-            agreeAction,
             currentState: "IDLE",
-            headBone,
-            neckBone,
-            rightArmBone,
-            rightForeArmBone,
-            leftArmBone,
-            spineBone,
-            smoothLookYaw: 0,
-            smoothLookPitch: 0,
-            waveBlend: 0
+            pointA: st.pA,
+            pointB: st.pB,
+            lookAtPoint: st.look,
+            cycleDuration: st.cycle,
+            phaseOffset: st.offset
           });
         });
 
         setCrewLoaded(true);
       },
       undefined,
-      () => {
-        // Ignore gracefully if offline
-      }
+      () => {}
     );
 
-    // Helper to cross-fade worker between IDLE and WALK smoothly
-    const setWorkerLocomotion = (
-      w: RiggedWorker,
-      targetState: "IDLE" | "WALK",
-      walkTimeScale = 1.0
+    const setCalmWorkerState = (
+      w: CalmWorker,
+      state: "IDLE" | "WALK",
+      walkRate = 1.0
     ) => {
-      if (w.walkAction) w.walkAction.timeScale = walkTimeScale;
-      if (w.currentState === targetState) return;
-      w.currentState = targetState;
-      const from = targetState === "WALK" ? w.idleAction : w.walkAction;
-      const to = targetState === "WALK" ? w.walkAction : w.idleAction;
-      if (to) {
-        to.reset().fadeIn(0.32).play();
-      }
-      if (from) {
-        from.fadeOut(0.32);
-      }
+      if (w.walkAction) w.walkAction.timeScale = walkRate;
+      if (w.currentState === state) return;
+      w.currentState = state;
+      const from = state === "WALK" ? w.idleAction : w.walkAction;
+      const to = state === "WALK" ? w.walkAction : w.idleAction;
+      if (to) to.reset().fadeIn(0.38).play();
+      if (from) from.fadeOut(0.38);
     };
 
-    // Apply initial atmosphere
     applyAtmosphere(simRef.current.timeOfDay);
     simRef.current.timeOfDayDirty = false;
 
     // ==========================================================================
-    // CONTINUOUS 2-TRUCK SPLINE BUILDER & SIMULATION LOOP
+    // MAIN SIMULATION LOOP (SILKY OVAL TRACK + ZERO-JITTER CRANE & CREW)
     // ==========================================================================
     const clock = new THREE.Clock();
     let animFrameId = 0;
@@ -2812,61 +2771,32 @@ export default function DeliverySimulation3DView() {
     const vKingpinWorld = new THREE.Vector3();
     const vHitchDir = new THREE.Vector3();
     const vTruckPos = new THREE.Vector3();
-    const vTruckAhead = new THREE.Vector3();
-    const vTruckTan = new THREE.Vector3();
-    const vAheadTan = new THREE.Vector3();
     const vCrateWorld = new THREE.Vector3();
-    const vPrimaryCrateFocus = new THREE.Vector3();
     const vCamGoalPos = new THREE.Vector3();
     const vCamGoalTarget = new THREE.Vector3();
 
-    // Per-crane smooth sweeping road curves (wide corner radii so trailer turns gracefully!)
-    const craneCurves = craneRigs.map((rig) => {
-      //Tractor fifth-wheel is at local z = -1.35, and crate on trailer is at local z = -3.1 behind kingpin
-      // So when straight along +X (yaw = pi/2), crate worldX = tractorX - 1.35 - 3.1 = tractorX - 4.45!
-      const tractorStopX = rig.worldX + 4.45;
-
-      const outbound = new THREE.CatmullRomCurve3(
-        [
-          new THREE.Vector3(-34.0, APRON_Y, -12.2),
-          new THREE.Vector3(-34.0, APRON_Y, -5.0),
-          new THREE.Vector3(-33.8, APRON_Y, 0.2),
-          new THREE.Vector3(-30.6, APRON_Y, 4.6),
-          new THREE.Vector3(-25.0, APRON_Y, 6.2),
-          new THREE.Vector3((tractorStopX - 25.0) * 0.5 - 25.0, APRON_Y, 6.2),
-          new THREE.Vector3(tractorStopX, APRON_Y, 6.2)
-        ],
-        false,
-        "centripetal",
-        0.5
-      );
-
-      const ret = new THREE.CatmullRomCurve3(
-        [
-          new THREE.Vector3(tractorStopX, APRON_Y, 6.2),
-          new THREE.Vector3(Math.max(tractorStopX + 7.5, 29.5), APRON_Y, 6.2),
-          new THREE.Vector3(34.8, APRON_Y, 3.2),
-          new THREE.Vector3(35.2, APRON_Y, -4.5),
-          new THREE.Vector3(31.2, APRON_Y, -9.8),
-          new THREE.Vector3(4.0, APRON_Y, -9.8),
-          new THREE.Vector3(-26.5, APRON_Y, -9.8),
-          new THREE.Vector3(-32.8, APRON_Y, -10.4),
-          new THREE.Vector3(-34.0, APRON_Y, -12.2)
-        ],
-        false,
-        "centripetal",
-        0.5
-      );
-
-      return { outbound, ret, tractorStopX };
-    });
-
-    // Quay truck Z = 6.2 -> horizontal distance from crane pedestal (z = 23.5) = 17.3m!
-    const QUAY_DIST = VESSEL_Z - 6.2; // 17.3m
+    // Exact crane outreach & hold distances
+    // Quay South road is at z = +6.0; Vessel centerline is at z = 24.5 -> QUAY_DIST = 18.5m!
+    const QUAY_DIST = VESSEL_Z - OVAL_SOUTH_Z; // 18.5 m
     const ELEV_QUAY = Math.acos((QUAY_DIST - 0.35) / BOOM_LEN);
-    const ELEV_HOLD = Math.acos((5.5 - 0.35) / BOOM_LEN);
+    const ELEV_HOLD = Math.acos((6.0 - 0.35) / BOOM_LEN); // Hold is +6.0m forward of crane!
     const SLEW_QUAY = Math.PI;
     const SLEW_HOLD = Math.PI / 2;
+
+    // Exact track distance `D_out` from Warehouse Stop (-2.25, -23) to each Crane Stop on South Straightaway!
+    // North remainder = 56.0 - 30.25 = 25.75m; West Arc = 45.553m; South distance = tractorStopX - (-28.0)
+    const craneStopDistances = craneRigs.map((rig) => {
+      const tractorStopX = rig.worldX + 4.45;
+      const dOut =
+        (OVAL_STRAIGHT_LEN - OVAL_START_OFFSET) +
+        OVAL_ARC_LEN +
+        (tractorStopX + OVAL_HALF_STRAIGHT);
+      return {
+        tractorStopX,
+        dOut,
+        dRet: OVAL_TOTAL_LEN - dOut
+      };
+    });
 
     const animate = () => {
       animFrameId = requestAnimationFrame(animate);
@@ -2878,23 +2808,22 @@ export default function DeliverySimulation3DView() {
         simRef.current.timeOfDayDirty = false;
       }
 
-      // Ocean waves & Sky clouds
-      water.material.uniforms.time.value += dt * 0.65;
+      water.material.uniforms.time.value += dt * 0.62;
       if (sky.material.uniforms.time) {
         sky.material.uniforms.time.value = elapsed;
       }
 
       roofTurbines.forEach((tb) => {
-        tb.rotation.y = elapsed * 4.5;
+        tb.rotation.y = elapsed * 4.2;
       });
-      vesselGroup.position.y = Math.sin(elapsed * 0.82) * 0.065;
-      vesselGroup.rotation.z = Math.sin(elapsed * 0.62) * 0.005;
-      radarScanner.rotation.y = elapsed * 2.1;
-      bronzeProp.rotation.x = elapsed * 3.0;
+      vesselGroup.position.y = Math.sin(elapsed * 0.78) * 0.055;
+      vesselGroup.rotation.z = Math.sin(elapsed * 0.58) * 0.004;
+      radarScanner.rotation.y = elapsed * 2.0;
+      bronzeProp.rotation.x = elapsed * 2.8;
 
-      // Advance Master Continuous Cycle (34s per cycle at 1x)
+      // Advance Master Continuous Cycle (40s calm realistic cycle at 1x)
       if (simRef.current.isPlaying) {
-        const nextP = simRef.current.progress + (dt / 34) * simRef.current.speed;
+        const nextP = simRef.current.progress + (dt / 40) * simRef.current.speed;
         const prevHalf = Math.floor(simRef.current.progress * 2);
         const nextHalf = Math.floor(nextP * 2);
         if (nextHalf > prevHalf) {
@@ -2923,161 +2852,107 @@ export default function DeliverySimulation3DView() {
               (simRef.current.craneSelection + 2) % 4
             ];
 
-      // Determine active crane pose map (default standby)
       const craneTargets = craneRigs.map((_, idx) => ({
-        active: false,
-        slew: Math.PI / 2 + Math.sin(elapsed * 0.32 + idx * 1.7) * 0.16,
-        elev: 1.1 + Math.cos(elapsed * 0.28 + idx) * 0.04,
-        hookY: 16.0,
+        slew: Math.PI / 2 + Math.sin(elapsed * 0.28 + idx * 1.7) * 0.1,
+        elev: 1.12 + Math.cos(elapsed * 0.24 + idx) * 0.03,
+        hookY: 16.5,
         carrying: false,
         latching: false,
-        holdOpen: 0
+        holdOpen: 0,
+        gentleSway: 0
       }));
 
       let warehouseDoorOpen = 0;
-      let gateArmOpen = 0;
       let forkliftForward = 0;
       let forkliftForksHigh = false;
       let primarySpeedKmh = 0;
       let primaryHitchDeg = 0;
 
       // ======================================================================
-      // UPDATE BOTH ARTICULATED TRUCKS & THEIR ASSIGNED CRANES SEAMLESSLY
+      // UPDATE BOTH ARTICULATED TRUCKS ON THE ANALYTICAL OVAL TRACK
       // ======================================================================
       fleet.forEach((rig, tIdx) => {
         const u = truckPhases[tIdx];
         const cIdx = assignedCranes[tIdx];
-        const pathData = craneCurves[cIdx];
+        const stopInfo = craneStopDistances[cIdx];
 
         rig.strobeMat.emissiveIntensity =
-          0.6 + (Math.sin(elapsed * 10 + tIdx * 2.1) > 0 ? 2.1 : 0.1);
+          0.6 + (Math.sin(elapsed * 9 + tIdx * 2.1) > 0 ? 2.0 : 0.1);
 
-        // 1. Warehouse door & Forklift trigger when EITHER truck is in [0..0.14] or arriving [0.95..1.0]
-        if (u < 0.16) {
+        // 1. Warehouse Side-Loading Trigger
+        if (u < 0.14) {
           warehouseDoorOpen = Math.max(
             warehouseDoorOpen,
-            smoother01(subProgress(u, 0.0, 0.04)) *
-              (1 - smoother01(subProgress(u, 0.13, 0.16)))
+            smoother01(subProgress(u, 0.0, 0.035)) *
+              (1 - smoother01(subProgress(u, 0.11, 0.14)))
           );
           const fl =
-            u < 0.095
-              ? smoother01(subProgress(u, 0.015, 0.085))
-              : 1 - smoother01(subProgress(u, 0.095, 0.14));
+            u < 0.08
+              ? smoother01(subProgress(u, 0.015, 0.075))
+              : 1 - smoother01(subProgress(u, 0.08, 0.125));
           if (fl > forkliftForward) {
             forkliftForward = fl;
-            forkliftForksHigh = u < 0.09;
+            forkliftForksHigh = u < 0.076;
           }
-        } else if (u > 0.94) {
+        } else if (u > 0.96) {
           warehouseDoorOpen = Math.max(
             warehouseDoorOpen,
-            smoother01(subProgress(u, 0.94, 0.99))
+            smoother01(subProgress(u, 0.96, 0.995))
           );
         }
 
-        // Security gate opens smoothly for outbound (0.12..0.25) & return (0.89..0.97)
-        if (u >= 0.12 && u <= 0.26) {
-          gateArmOpen = Math.max(
-            gateArmOpen,
-            smoother01(subProgress(u, 0.12, 0.155)) *
-              (1 - smoother01(subProgress(u, 0.22, 0.26)))
-          );
-        }
-        if (u >= 0.89 && u <= 0.97) {
-          gateArmOpen = Math.max(
-            gateArmOpen,
-            smoother01(subProgress(u, 0.89, 0.92)) *
-              (1 - smoother01(subProgress(u, 0.945, 0.97)))
-          );
-        }
-
-        // 2. Tractor Position, Yaw & Look-Ahead Ackermann Steering Angle
-        rig.prevTractorPos.copy(rig.tractorGroup.position);
-        let targetYaw = 0;
-        let steerTarget = 0;
-
-        if (u < 0.14) {
-          // Parked straight at Warehouse Loading Bay
-          rig.tractorGroup.position.set(-34.0, APRON_Y, -12.2);
-          targetYaw = 0;
-          steerTarget = 0;
+        // 2. Exact Track Distance along Closed Stadium Oval
+        let trackDist = 0;
+        if (u < 0.13) {
+          trackDist = 0;
         } else if (u < 0.38) {
-          // Smooth S-curve acceleration & braking along Outbound Spline
-          const s = smoother01(subProgress(u, 0.14, 0.38));
-          pathData.outbound.getPointAt(s, vTruckPos);
-          pathData.outbound.getTangentAt(s, vTruckTan);
-          const sAhead = Math.min(1, s + 0.035);
-          pathData.outbound.getTangentAt(sAhead, vAheadTan);
-
-          rig.tractorGroup.position.copy(vTruckPos);
-          targetYaw = Math.atan2(vTruckTan.x, vTruckTan.z);
-          const yawAhead = Math.atan2(vAheadTan.x, vAheadTan.z);
-          steerTarget = THREE.MathUtils.clamp(
-            shortestAngleDiff(targetYaw, yawAhead) * 2.4,
-            -0.52,
-            0.52
-          );
-        } else if (u < 0.60) {
-          // Parked at Quay alongside Crane while cargo is hooked & lifted clear!
-          rig.tractorGroup.position.set(pathData.tractorStopX, APRON_Y, 6.2);
-          targetYaw = Math.PI / 2;
-          steerTarget = 0;
-        } else if (u < 0.96) {
-          // Smooth departure along Return Loop while crane finishes swinging crate into hold!
-          const s = smoother01(subProgress(u, 0.60, 0.96));
-          pathData.ret.getPointAt(s, vTruckPos);
-          pathData.ret.getTangentAt(s, vTruckTan);
-          const sAhead = Math.min(1, s + 0.035);
-          pathData.ret.getTangentAt(sAhead, vAheadTan);
-
-          rig.tractorGroup.position.copy(vTruckPos);
-          targetYaw = Math.atan2(vTruckTan.x, vTruckTan.z);
-          const yawAhead = Math.atan2(vAheadTan.x, vAheadTan.z);
-          steerTarget = THREE.MathUtils.clamp(
-            shortestAngleDiff(targetYaw, yawAhead) * 2.4,
-            -0.52,
-            0.52
-          );
+          trackDist = smoother01(subProgress(u, 0.13, 0.38)) * stopInfo.dOut;
+        } else if (u < 0.62) {
+          // Remains completely stationary until crane has lifted crate safely over ship deck!
+          trackDist = stopInfo.dOut;
+        } else if (u < 0.97) {
+          trackDist =
+            stopInfo.dOut +
+            smoother01(subProgress(u, 0.62, 0.97)) * stopInfo.dRet;
         } else {
-          // Settled at Warehouse Dock
-          rig.tractorGroup.position.set(-34.0, APRON_Y, -12.2);
-          targetYaw = 0;
-          steerTarget = 0;
+          trackDist = OVAL_TOTAL_LEN;
         }
 
-        rig.tractorGroup.rotation.y = targetYaw;
+        rig.prevTractorPos.copy(rig.tractorGroup.position);
+        const { yaw, curvature } = sampleOvalTrack(trackDist, vTruckPos, APRON_Y);
+        rig.tractorGroup.position.copy(vTruckPos);
+        rig.tractorGroup.rotation.y = yaw;
 
-        // Smooth front wheel steering + cab suspension roll/pitch!
-        rig.steerPivots.forEach((sp) => {
-          sp.rotation.y = THREE.MathUtils.lerp(sp.rotation.y, steerTarget, 0.18);
-        });
-
+        // Ackermann Front Wheel Steering from analytical track curvature!
         const distMoved = rig.initialized
           ? rig.tractorGroup.position.distanceTo(rig.prevTractorPos)
           : 0;
-        const yawRate = shortestAngleDiff(rig.prevYaw, targetYaw);
-        rig.prevYaw = targetYaw;
+        const steerAngle = distMoved > 0.0002 ? Math.atan(curvature * 3.6) : 0;
+        rig.steerPivots.forEach((sp) => {
+          sp.rotation.y = THREE.MathUtils.lerp(sp.rotation.y, steerAngle, 0.2);
+        });
 
-        const targetCabRoll = THREE.MathUtils.clamp(-yawRate * 1.8, -0.055, 0.055);
+        const yawRate = shortestAngleDiff(rig.prevYaw, yaw);
+        rig.prevYaw = yaw;
+        const targetCabRoll = THREE.MathUtils.clamp(-yawRate * 1.4, -0.04, 0.04);
         rig.cabSuspensionGroup.rotation.z = THREE.MathUtils.lerp(
           rig.cabSuspensionGroup.rotation.z,
           targetCabRoll,
           0.12
         );
 
-        // 3. TRUE FIFTH-WHEEL ARTICULATED TRAILER KINEMATICS!
+        // 3. Fifth-Wheel Articulated Semi-Trailer Tracking
         rig.tractorGroup.updateMatrixWorld(true);
         rig.kingpinNode.getWorldPosition(vKingpinWorld);
 
         if (!rig.initialized || distMoved > 8.0) {
-          // Initialize trailer straight behind tractor
           rig.trailerAxlePos.set(
-            vKingpinWorld.x - Math.sin(targetYaw) * TRAILER_WHEELBASE,
+            vKingpinWorld.x - Math.sin(yaw) * TRAILER_WHEELBASE,
             APRON_Y,
-            vKingpinWorld.z - Math.cos(targetYaw) * TRAILER_WHEELBASE
+            vKingpinWorld.z - Math.cos(yaw) * TRAILER_WHEELBASE
           );
           rig.initialized = true;
         } else {
-          // Tractrix hitch integration: rear bogie is pulled smoothly toward kingpin!
           vHitchDir.set(
             vKingpinWorld.x - rig.trailerAxlePos.x,
             0,
@@ -3086,7 +2961,7 @@ export default function DeliverySimulation3DView() {
           if (vHitchDir.lengthSq() > 0.0001) {
             vHitchDir.normalize();
           } else {
-            vHitchDir.set(Math.sin(targetYaw), 0, Math.cos(targetYaw));
+            vHitchDir.set(Math.sin(yaw), 0, Math.cos(yaw));
           }
           rig.trailerAxlePos.set(
             vKingpinWorld.x - vHitchDir.x * TRAILER_WHEELBASE,
@@ -3103,7 +2978,6 @@ export default function DeliverySimulation3DView() {
         rig.trailerGroup.rotation.y = trailerYaw;
         rig.trailerGroup.updateMatrixWorld(true);
 
-        // Spin all 10 wheels
         if (distMoved > 0.0001 && distMoved < 5.0) {
           rig.allWheelSpinners.forEach((w) => {
             w.rotation.x += distMoved / 0.52;
@@ -3113,80 +2987,85 @@ export default function DeliverySimulation3DView() {
         if (tIdx === 0) {
           primarySpeedKmh =
             dt > 0 && distMoved < 5.0
-              ? Math.min(44, Math.round((distMoved / dt) * 2.5))
+              ? Math.min(42, Math.round((distMoved / dt) * 2.6))
               : 0;
           primaryHitchDeg = Math.round(
-            Math.abs((shortestAngleDiff(targetYaw, trailerYaw) * 180) / Math.PI)
+            Math.abs((shortestAngleDiff(yaw, trailerYaw) * 180) / Math.PI)
           );
         }
 
-        // 4. Assigned Crane Operation for this Truck (`u in 0.28 .. 0.86`)
-        const trailerCargoTopY = APRON_Y + 1.38 + 0.81; // ~4.79m
-        const LATCH_HOOK_Y = trailerCargoTopY + 1.1; // ~5.89m
+        // 4. Calm, Sequential Crane Sequence (Zero Jitter!)
+        const trailerCargoTopY = APRON_Y + 1.38 + 0.81;
+        const LATCH_HOOK_Y = trailerCargoTopY + 1.1;
 
-        if (u >= 0.26 && u <= 0.86) {
+        if (u >= 0.26 && u <= 0.88) {
           const ct = craneTargets[cIdx];
-          ct.active = true;
-
           if (u < 0.38) {
-            // Pre-slew smoothly toward quay as truck approaches
+            // Smooth pre-slew toward quay as truck arrives
             const pre = smoother01(subProgress(u, 0.26, 0.38));
             ct.slew = THREE.MathUtils.lerp(SLEW_HOLD, SLEW_QUAY, pre);
-            ct.elev = THREE.MathUtils.lerp(1.1, ELEV_QUAY, pre);
-            ct.hookY = 16.0;
-          } else if (u < 0.50) {
-            // Lower spreader hook onto parked semi-trailer crate
-            const low = smoother01(subProgress(u, 0.39, 0.49));
+            ct.elev = THREE.MathUtils.lerp(1.12, ELEV_QUAY, pre);
+            ct.hookY = 16.5;
+          } else if (u < 0.49) {
+            // Lower spreader hook onto stationary trailer
+            const low = smoother01(subProgress(u, 0.39, 0.48));
             ct.slew = SLEW_QUAY;
             ct.elev = ELEV_QUAY;
-            ct.hookY = THREE.MathUtils.lerp(16.0, LATCH_HOOK_Y, low);
+            ct.hookY = THREE.MathUtils.lerp(16.5, LATCH_HOOK_Y, low);
             ct.latching = u >= 0.45;
-          } else if (u < 0.68) {
-            // Hoist crate clear of trailer (0.50..0.58) & swing smoothly to Cargo Hold (0.55..0.68)
-            const lift = smoother01(subProgress(u, 0.50, 0.58));
-            const swing = smoother01(subProgress(u, 0.55, 0.68));
-            ct.slew = THREE.MathUtils.lerp(SLEW_QUAY, SLEW_HOLD, swing);
-            ct.elev = THREE.MathUtils.lerp(ELEV_QUAY, ELEV_HOLD, swing);
-            ct.hookY = THREE.MathUtils.lerp(LATCH_HOOK_Y, 16.8, lift);
+          } else if (u < 0.57) {
+            // Pure vertical hoist straight up until safely clear above bulwark!
+            const lift = smoother01(subProgress(u, 0.49, 0.57));
+            ct.slew = SLEW_QUAY;
+            ct.elev = ELEV_QUAY;
+            ct.hookY = THREE.MathUtils.lerp(LATCH_HOOK_Y, 17.0, lift);
             ct.carrying = true;
             ct.holdOpen = smoother01(subProgress(u, 0.50, 0.57));
-          } else if (u < 0.80) {
-            // Lower crate into open Cargo Hold (0.68..0.76), release & rise (0.76..0.80)
+          } else if (u < 0.70) {
+            // Smooth 90-deg swing & luff over open Cargo Hold (truck departs calmly at 0.62!)
+            const swing = smoother01(subProgress(u, 0.57, 0.70));
+            ct.slew = THREE.MathUtils.lerp(SLEW_QUAY, SLEW_HOLD, swing);
+            ct.elev = THREE.MathUtils.lerp(ELEV_QUAY, ELEV_HOLD, swing);
+            ct.hookY = 17.0;
+            ct.carrying = true;
+            ct.holdOpen = 1.0;
+            // Subtle, analytical gentle sway (< 1.8 deg, zero jitter!)
+            ct.gentleSway = Math.sin(swing * Math.PI) * 0.032;
+          } else if (u < 0.82) {
+            // Smooth vertical lower into Cargo Hold & retract
             ct.slew = SLEW_HOLD;
             ct.elev = ELEV_HOLD;
             ct.holdOpen = 1.0;
-            if (u < 0.76) {
-              const drop = smoother01(subProgress(u, 0.68, 0.76));
-              ct.hookY = THREE.MathUtils.lerp(16.8, 7.5, drop);
+            if (u < 0.78) {
+              const drop = smoother01(subProgress(u, 0.70, 0.78));
+              ct.hookY = THREE.MathUtils.lerp(17.0, 7.6, drop);
               ct.carrying = true;
             } else {
-              const rise = smoother01(subProgress(u, 0.76, 0.80));
-              ct.hookY = THREE.MathUtils.lerp(7.5, 16.0, rise);
+              const rise = smoother01(subProgress(u, 0.78, 0.82));
+              ct.hookY = THREE.MathUtils.lerp(7.6, 16.5, rise);
               ct.carrying = false;
             }
           } else {
-            // Close hatch & settle crane to standby
-            const close = 1 - smoother01(subProgress(u, 0.80, 0.86));
+            const close = 1 - smoother01(subProgress(u, 0.82, 0.88));
             ct.slew = SLEW_HOLD;
-            ct.elev = THREE.MathUtils.lerp(1.1, ELEV_HOLD, close);
-            ct.hookY = 16.0;
+            ct.elev = THREE.MathUtils.lerp(1.12, ELEV_HOLD, close);
+            ct.hookY = 16.5;
             ct.holdOpen = close;
           }
         }
       });
 
-      // Apply Warehouse Door, Forklift & Gate Barrier
+      // Apply Warehouse Shutter & Side-Loading Forklift
       shutterDoor.scale.y = Math.max(0.08, 1 - warehouseDoorOpen * 0.88);
-      shutterDoor.position.y = 2.7 + (1 - shutterDoor.scale.y) * 2.6;
+      shutterDoor.position.y = 2.65 + (1 - shutterDoor.scale.y) * 2.55;
       forkliftGroup.position.set(
-        -34.0,
+        2.2,
         APRON_Y,
-        THREE.MathUtils.lerp(-20.2, -16.8, forkliftForward)
+        THREE.MathUtils.lerp(-32.4, -25.85, forkliftForward)
       );
       forkCarriage.position.y = forkliftForksHigh ? 1.42 : 0.85;
-      barrierPivot.rotation.z = -Math.min(1, gateArmOpen) * (Math.PI * 0.44);
 
-      // Apply Hold Hatches & All 4 Cranes + Damped Pendulum Sway Physics!
+      // Apply Cranes & Hatches
       vesselGroup.updateMatrixWorld(true);
       craneRigs.forEach((rig, idx) => {
         const ct = craneTargets[idx];
@@ -3195,7 +3074,7 @@ export default function DeliverySimulation3DView() {
         holdHatches[idx].position.x = THREE.MathUtils.lerp(
           holdHatches[idx].position.x,
           baseHx + ct.holdOpen * 3.45,
-          0.16
+          0.15
         );
 
         rig.turret.rotation.y = ct.slew;
@@ -3210,27 +3089,10 @@ export default function DeliverySimulation3DView() {
         rig.ramAttach.getWorldPosition(vRamAttWorld);
         orientCylinderBetween(rig.luffingRam, vRamBaseWorld, vRamAttWorld, 0.11);
 
-        // 2D Damped Pendulum Cargo Sway driven by tip horizontal acceleration!
-        const tipVx = dt > 0 ? (vTipWorld.x - rig.prevTipX) / dt : 0;
-        const tipVz = dt > 0 ? (vTipWorld.z - rig.prevTipZ) / dt : 0;
-        rig.prevTipX = vTipWorld.x;
-        rig.prevTipZ = vTipWorld.z;
+        rig.hookGroup.position.set(vTipWorld.x, ct.hookY, vTipWorld.z);
+        rig.hookGroup.rotation.set(0, ct.slew, ct.gentleSway);
 
-        if (Math.abs(tipVx) < 40 && Math.abs(tipVz) < 40) {
-          rig.swayVelX += (-tipVx * 0.025 - rig.swayX * 7.5 - rig.swayVelX * 2.6) * dt;
-          rig.swayVelZ += (-tipVz * 0.025 - rig.swayZ * 7.5 - rig.swayVelZ * 2.6) * dt;
-          rig.swayX = THREE.MathUtils.clamp(rig.swayX + rig.swayVelX * dt, -0.16, 0.16);
-          rig.swayZ = THREE.MathUtils.clamp(rig.swayZ + rig.swayVelZ * dt, -0.16, 0.16);
-        }
-
-        const cableLen = Math.max(1.2, vTipWorld.y - ct.hookY);
-        const hookWorldX = vTipWorld.x + Math.sin(rig.swayX) * cableLen * 0.45;
-        const hookWorldZ = vTipWorld.z + Math.sin(rig.swayZ) * cableLen * 0.45;
-
-        rig.hookGroup.position.set(hookWorldX, ct.hookY, hookWorldZ);
-        rig.hookGroup.rotation.set(rig.swayZ, ct.slew, -rig.swayX);
-
-        const vHookTop = vGantryWorld.set(hookWorldX, ct.hookY + 0.4, hookWorldZ);
+        const vHookTop = vGantryWorld.set(vTipWorld.x, ct.hookY + 0.4, vTipWorld.z);
         orientCylinderBetween(rig.hoistCable, vTipWorld, vHookTop, 0.048);
 
         rig.slingMeshes.forEach((s) => {
@@ -3238,31 +3100,30 @@ export default function DeliverySimulation3DView() {
         });
       });
 
-      // Position Both Cargo Crates (Forklift -> Trailer -> Crane Spreader -> Hold)
+      // Position Cargo Crates
       fleet.forEach((rig, tIdx) => {
         const u = truckPhases[tIdx];
         const cIdx = assignedCranes[tIdx];
         const cRig = craneRigs[cIdx];
+        const ct = craneTargets[cIdx];
 
-        if (u < 0.095) {
-          // Carried out of Warehouse by Forklift onto Trailer
-          const loadT = smoother01(subProgress(u, 0.015, 0.088));
+        if (u < 0.08) {
+          // Carried straight out (+Z) by Side-Loading Forklift onto Trailer at (x = +2.2, z = -23.0)
+          const loadT = smoother01(subProgress(u, 0.015, 0.075));
           rig.cargoCrate.visible = true;
           rig.cargoCrate.position.set(
-            -34.0,
+            2.2,
             APRON_Y + 1.38 + 0.81,
-            THREE.MathUtils.lerp(-18.8, -12.2 - 1.35 + CRATE_TRAILER_LOCAL_Z, loadT)
+            THREE.MathUtils.lerp(-30.5, OVAL_NORTH_Z, loadT)
           );
-          rig.cargoCrate.rotation.set(0, 0, 0);
-        } else if (u < 0.50) {
-          // Riding firmly on Articulated Semi-Trailer Deck!
+          rig.cargoCrate.rotation.set(0, -Math.PI / 2, 0);
+        } else if (u < 0.49) {
           rig.cargoCrate.visible = true;
           vCrateWorld.set(0, 1.38 + 0.81, CRATE_TRAILER_LOCAL_Z);
           rig.trailerGroup.localToWorld(vCrateWorld);
           rig.cargoCrate.position.copy(vCrateWorld);
           rig.cargoCrate.rotation.set(0, rig.trailerGroup.rotation.y, 0);
-        } else if (u < 0.76) {
-          // Suspended under Crane Spreader Hook with natural pendulum sway!
+        } else if (u < 0.78) {
           rig.cargoCrate.visible = true;
           rig.cargoCrate.position.set(
             cRig.hookGroup.position.x,
@@ -3270,12 +3131,12 @@ export default function DeliverySimulation3DView() {
             cRig.hookGroup.position.z
           );
           rig.cargoCrate.rotation.set(
-            cRig.swayZ * 0.85,
+            0,
             cRig.hookGroup.rotation.y + Math.PI / 2,
-            -cRig.swayX * 0.85
+            ct.gentleSway
           );
-        } else if (u < 0.81) {
-          const settle = smoother01(subProgress(u, 0.76, 0.81));
+        } else if (u < 0.82) {
+          const settle = smoother01(subProgress(u, 0.78, 0.82));
           rig.cargoCrate.visible = settle < 0.98;
           rig.cargoCrate.position.set(
             VESSEL_X + HOLD_LOCAL_X[cIdx],
@@ -3285,198 +3146,107 @@ export default function DeliverySimulation3DView() {
         } else {
           rig.cargoCrate.visible = false;
         }
-
-        if (tIdx === 0) {
-          vPrimaryCrateFocus.copy(rig.cargoCrate.position);
-        }
       });
 
       // ======================================================================
-      // UPDATE 5 FLUID SKELETAL RIGGED WORKERS (WALK + CROSSFADE + HEAD/ARM IK)
+      // UPDATE 5 CALM MOTION-CAPTURE WORKERS (PURE MOCAP, ZERO FOOT-SLIDING!)
       // ======================================================================
-      // Determine which truck/crane is currently most active at the quay
-      const quayFocusIdx =
-        truckPhases[0] >= 0.30 && truckPhases[0] <= 0.76 ? 0 : 1;
-      const quayCraneIdx = assignedCranes[quayFocusIdx];
-      const quayCraneX = craneRigs[quayCraneIdx].worldX;
-      const quayPhase = truckPhases[quayFocusIdx];
-      const activeCargoPos = fleet[quayFocusIdx].cargoCrate.position;
+      calmWorkers.forEach((w) => {
+        // Cycle split: [0..0.28] walk A->B, [0.28..0.50] calm idle facing operation,
+        // [0.50..0.78] walk B->A, [0.78..1.00] calm idle facing operation!
+        const cPhase = ((elapsed + w.phaseOffset) % w.cycleDuration) / w.cycleDuration;
+        const segDist = w.pointA.distanceTo(w.pointB);
+        const walkDurationSec = 0.28 * w.cycleDuration;
+        const avgWalkSpeed = segDist / Math.max(0.1, walkDurationSec);
 
-      riggedWorkers.forEach((w) => {
-        let desiredX = w.root.position.x;
-        let desiredZ = w.root.position.z;
-        let faceX = desiredX;
-        let faceZ = desiredZ + 1;
-        let shouldWave = false;
-        let lookTargetY = w.root.position.y + 1.6;
+        let targetYaw = w.root.rotation.y;
 
-        if (w.role === "SIGNALMAN") {
-          // Walks smoothly along quay safety walkway (z = 10.1) to guide the active crane!
-          desiredX = quayCraneX - 3.2;
-          desiredZ = 10.1;
-          faceX = activeCargoPos.x;
-          faceZ = activeCargoPos.z;
-          lookTargetY = activeCargoPos.y;
-          shouldWave = quayPhase >= 0.36 && quayPhase <= 0.74;
-        } else if (w.role === "RIGGER") {
-          // Approaches trailer when parked (0.38..0.48), steps back to safe zone (z = 9.4) during lift!
-          const nearTruck =
-            quayPhase >= 0.38 && quayPhase <= 0.48 ? 1 : 0;
-          desiredX = quayCraneX + 2.6;
-          desiredZ = nearTruck ? 8.15 : 9.65;
-          faceX = quayCraneX;
-          faceZ = 6.2;
-          lookTargetY = activeCargoPos.y;
-          shouldWave = quayPhase >= 0.44 && quayPhase <= 0.56;
-        } else if (w.role === "WAREHOUSE") {
-          // Patrols smoothly beside Warehouse Merak Loading Bay & waves departing trucks!
-          const patrolCycle = Math.sin(elapsed * 0.55);
-          const truckAtDock =
-            truckPhases[0] < 0.16 || truckPhases[1] < 0.16;
-          desiredX = -38.4;
-          desiredZ = truckAtDock ? -13.2 : -15.2 + patrolCycle * 3.2;
-          faceX = -34.0;
-          faceZ = -12.8;
-          shouldWave =
-            (truckPhases[0] > 0.11 && truckPhases[0] < 0.20) ||
-            (truckPhases[1] > 0.11 && truckPhases[1] < 0.20);
-        } else if (w.role === "DECKHAND") {
-          // Walks along MV. Arimbi Baruna's port deck walkway beside the active cargo hold!
-          const targetHoldLocalX = HOLD_LOCAL_X[quayCraneIdx];
-          desiredX = targetHoldLocalX - 4.5;
-          desiredZ = -5.75;
-          faceX = targetHoldLocalX;
-          faceZ = 0;
-          lookTargetY = Math.max(DECK_H + 1.8, activeCargoPos.y);
-          shouldWave = quayPhase >= 0.58 && quayPhase <= 0.78;
-        } else if (w.role === "INSPECTOR") {
-          // Natural inspection patrol along container yard walkway with smooth end pauses
-          const s = Math.sin(elapsed * 0.26);
-          desiredX = 2.0 + s * 14.0;
-          desiredZ = -5.6;
-          faceX = desiredX + Math.cos(elapsed * 0.26) * 4.0;
-          faceZ = -5.6;
-        }
-
-        // Smooth human walking locomotion toward desired spot
-        const dx = desiredX - w.root.position.x;
-        const dz = desiredZ - w.root.position.z;
-        const dist = Math.hypot(dx, dz);
-        const walkSpeed = 1.95; // Natural human brisk walk m/s
-
-        if (dist > 0.18) {
-          const step = Math.min(dist, walkSpeed * dt);
-          w.root.position.x += (dx / dist) * step;
-          w.root.position.z += (dz / dist) * step;
-          const moveYaw = Math.atan2(dx, dz);
-          const yawDelta = shortestAngleDiff(w.root.rotation.y, moveYaw);
-          w.root.rotation.y += yawDelta * Math.min(1, dt * 7.5);
-          setWorkerLocomotion(w, "WALK", THREE.MathUtils.clamp(dist * 0.7, 0.85, 1.15));
+        if (cPhase < 0.28) {
+          const wt = smoother01(cPhase / 0.28);
+          w.root.position.lerpVectors(w.pointA, w.pointB, wt);
+          targetYaw = Math.atan2(
+            w.pointB.x - w.pointA.x,
+            w.pointB.z - w.pointA.z
+          );
+          setCalmWorkerState(
+            w,
+            "WALK",
+            THREE.MathUtils.clamp(avgWalkSpeed / 1.45, 0.72, 1.1)
+          );
+        } else if (cPhase < 0.5) {
+          w.root.position.copy(w.pointB);
+          targetYaw = Math.atan2(
+            w.lookAtPoint.x - w.root.position.x,
+            w.lookAtPoint.z - w.root.position.z
+          );
+          setCalmWorkerState(w, "IDLE");
+        } else if (cPhase < 0.78) {
+          const wt = smoother01((cPhase - 0.5) / 0.28);
+          w.root.position.lerpVectors(w.pointB, w.pointA, wt);
+          targetYaw = Math.atan2(
+            w.pointA.x - w.pointB.x,
+            w.pointA.z - w.pointB.z
+          );
+          setCalmWorkerState(
+            w,
+            "WALK",
+            THREE.MathUtils.clamp(avgWalkSpeed / 1.45, 0.72, 1.1)
+          );
         } else {
-          const standYaw = Math.atan2(
-            faceX - w.root.position.x,
-            faceZ - w.root.position.z
+          w.root.position.copy(w.pointA);
+          targetYaw = Math.atan2(
+            w.lookAtPoint.x - w.root.position.x,
+            w.lookAtPoint.z - w.root.position.z
           );
-          const yawDelta = shortestAngleDiff(w.root.rotation.y, standYaw);
-          w.root.rotation.y += yawDelta * Math.min(1, dt * 5.5);
-          setWorkerLocomotion(w, "IDLE", 1.0);
+          setCalmWorkerState(w, "IDLE");
         }
 
-        // Advance skeletal AnimationMixer first
+        const dyaw = shortestAngleDiff(w.root.rotation.y, targetYaw);
+        w.root.rotation.y += dyaw * Math.min(1, dt * 6.0);
         w.mixer.update(dt);
-
-        // Layer smooth spring-damped procedural Head Tracking & Crane Marshaling Arm Signals!
-        const targetPitch = shouldWave
-          ? THREE.MathUtils.clamp(-(lookTargetY - (w.root.position.y + 1.65)) * 0.045, -0.45, 0.2)
-          : Math.sin(elapsed * 0.9) * 0.04;
-        const targetLookYaw = Math.sin(elapsed * 0.75 + w.root.position.x) * 0.16;
-
-        w.smoothLookPitch = THREE.MathUtils.lerp(w.smoothLookPitch, targetPitch, dt * 5.0);
-        w.smoothLookYaw = THREE.MathUtils.lerp(w.smoothLookYaw, targetLookYaw, dt * 4.0);
-        w.waveBlend = THREE.MathUtils.lerp(
-          w.waveBlend,
-          shouldWave && dist <= 0.35 ? 1.0 : 0.0,
-          dt * 4.5
-        );
-
-        if (w.headBone) {
-          w.headBone.rotation.x += w.smoothLookPitch;
-          w.headBone.rotation.y += w.smoothLookYaw;
-        }
-        if (w.spineBone && w.waveBlend > 0.01) {
-          w.spineBone.rotation.x -= 0.08 * w.waveBlend;
-        }
-        if (w.rightArmBone && w.waveBlend > 0.01) {
-          // Natural overhead crane-marshal hand wave!
-          w.rightArmBone.rotation.z = THREE.MathUtils.lerp(
-            w.rightArmBone.rotation.z,
-            -0.35 + Math.sin(elapsed * 5.2) * 0.28,
-            w.waveBlend
-          );
-          w.rightArmBone.rotation.x = THREE.MathUtils.lerp(
-            w.rightArmBone.rotation.x,
-            -1.35 + Math.cos(elapsed * 5.2) * 0.22,
-            w.waveBlend
-          );
-        }
-        if (w.rightForeArmBone && w.waveBlend > 0.01) {
-          w.rightForeArmBone.rotation.z = THREE.MathUtils.lerp(
-            w.rightForeArmBone.rotation.z,
-            -0.55 + Math.sin(elapsed * 5.2 + 0.7) * 0.35,
-            w.waveBlend
-          );
-        }
       });
 
-      // Tug Boat Smooth Patrol & Wave Motion
-      const tugOrbit = elapsed * 0.26;
-      const assistPull =
-        quayPhase >= 0.42 && quayPhase <= 0.78
-          ? smoother01(subProgress(quayPhase, 0.42, 0.54)) *
-            (1 - smoother01(subProgress(quayPhase, 0.70, 0.78)))
-          : 0;
-      const tugX = 16 + Math.sin(tugOrbit) * 14 * (1 - assistPull * 0.6);
-      const tugZ =
-        THREE.MathUtils.lerp(43.5, 36.5, assistPull) + Math.cos(tugOrbit) * 2.2;
+      // Calm Harbour Assist Tugboat Station-Keeping (gentle natural swell, zero sideways drift!)
       tugGroup.position.set(
-        tugX,
-        Math.sin(elapsed * 1.55 + 1.1) * 0.12,
-        tugZ
+        TUG_BASE_X + Math.sin(elapsed * 0.45) * 0.18,
+        Math.sin(elapsed * 1.4 + 0.8) * 0.1,
+        TUG_BASE_Z + Math.cos(elapsed * 0.55) * 0.15
       );
-      const patrolYaw = Math.atan2(
-        Math.cos(tugOrbit) * 14,
-        -Math.sin(tugOrbit) * 2.2
-      );
-      tugGroup.rotation.y = THREE.MathUtils.lerp(patrolYaw, Math.PI, assistPull * 0.78);
-      tugGroup.rotation.z = Math.sin(elapsed * 1.35) * 0.032;
-      tugGroup.rotation.x = Math.cos(elapsed * 1.15) * 0.022;
-      wakeMat.opacity = 0.48 + Math.sin(elapsed * 4.5) * 0.14;
+      tugGroup.rotation.y = Math.PI + Math.sin(elapsed * 0.4) * 0.025;
+      tugGroup.rotation.z = Math.sin(elapsed * 1.25) * 0.024;
+      tugGroup.rotation.x = Math.cos(elapsed * 1.05) * 0.018;
+      wakeMat.opacity = 0.45 + Math.sin(elapsed * 4.2) * 0.12;
 
-      // Smoke Puffs
+      // Exhaust Smoke
       smokePuffs.forEach((sp, sIdx) => {
         sp.age += dt;
         if (sp.age > 3.6) sp.age = 0;
         const life = sp.age / 3.6;
         if (sp.source === "SHIP") {
           sp.mesh.position.set(
-            VESSEL_X - 32.8 - life * 4.5,
-            DECK_H + 15.6 + life * 6.5 + vesselGroup.position.y,
-            VESSEL_Z + Math.sin(elapsed + sIdx) * 0.45 * life
+            VESSEL_X - 35.8 - life * 4.2,
+            DECK_H + 15.6 + life * 6.2 + vesselGroup.position.y,
+            VESSEL_Z + Math.sin(elapsed + sIdx) * 0.4 * life
           );
-          sp.mesh.scale.setScalar(0.75 + life * 2.5);
-          sp.mat.opacity = (1 - life) * 0.22;
+          sp.mesh.scale.setScalar(0.75 + life * 2.4);
+          sp.mat.opacity = (1 - life) * 0.2;
         } else {
           sp.mesh.position.set(
-            tugGroup.position.x + (sIdx % 2 === 0 ? -0.9 : 0.9) - life * 2.2,
-            tugGroup.position.y + 7.1 + life * 4.2,
-            tugGroup.position.z - 1.5 + Math.cos(elapsed + sIdx) * 0.35 * life
+            tugGroup.position.x + (sIdx % 2 === 0 ? -1.1 : 1.1),
+            tugGroup.position.y + 7.0 + life * 4.0,
+            tugGroup.position.z + 1.6 + life * 2.2
           );
-          sp.mesh.scale.setScalar(0.4 + life * 1.6);
-          sp.mat.opacity = (1 - life) * 0.18;
+          sp.mesh.scale.setScalar(0.4 + life * 1.5);
+          sp.mat.opacity = (1 - life) * 0.16;
         }
       });
 
       // Camera Presets
+      const quayFocusIdx =
+        truckPhases[0] >= 0.30 && truckPhases[0] <= 0.78 ? 0 : 1;
+      const quayCraneIdx = assignedCranes[quayFocusIdx];
+      const quayCraneX = craneRigs[quayCraneIdx].worldX;
+
       const preset = simRef.current.cameraPreset;
       const primaryTractor = fleet[0].tractorGroup.position;
       if (preset === "TRUCK") {
@@ -3486,35 +3256,30 @@ export default function DeliverySimulation3DView() {
           primaryTractor.z
         );
         vCamGoalPos.set(
-          primaryTractor.x - 14,
-          primaryTractor.y + 9.5,
-          primaryTractor.z + 15
+          primaryTractor.x - 15,
+          primaryTractor.y + 10.5,
+          primaryTractor.z + 17
         );
         camera.position.lerp(vCamGoalPos, 0.055);
         controls.target.lerp(vCamGoalTarget, 0.08);
       } else if (preset === "CREW") {
-        // Close-up camera showcasing the Quay Signalman, Rigger & Articulated Semi-Trailer!
-        vCamGoalTarget.set(quayCraneX - 0.5, APRON_Y + 2.2, 8.2);
-        vCamGoalPos.set(quayCraneX - 9.5, APRON_Y + 4.8, 16.2);
+        vCamGoalTarget.set(-5.5, APRON_Y + 2.2, 8.8);
+        vCamGoalPos.set(-16.5, APRON_Y + 5.2, 17.5);
         camera.position.lerp(vCamGoalPos, 0.06);
         controls.target.lerp(vCamGoalTarget, 0.08);
       } else if (simRef.current.presetJustChanged) {
         if (preset === "OVERVIEW") {
-          vCamGoalPos.set(-54, 34, 64);
-          vCamGoalTarget.set(-2, 5.5, 10);
+          vCamGoalPos.set(-56, 38, 68);
+          vCamGoalTarget.set(0, 5.5, 4);
         } else if (preset === "WAREHOUSE") {
-          vCamGoalPos.set(-18, 12.5, 0);
-          vCamGoalTarget.set(-35, 5.0, -16);
+          vCamGoalPos.set(-18, 12.5, -6);
+          vCamGoalTarget.set(0, 4.8, -26);
         } else if (preset === "CRANES") {
-          vCamGoalPos.set(quayCraneX - 22, 22, 46);
-          vCamGoalTarget.set(quayCraneX + 2, 11, 16);
+          vCamGoalPos.set(quayCraneX - 22, 22, 48);
+          vCamGoalTarget.set(quayCraneX + 2, 11, 18);
         } else if (preset === "TUGBOAT") {
-          vCamGoalPos.set(
-            tugGroup.position.x + 19,
-            9.5,
-            tugGroup.position.z + 19
-          );
-          vCamGoalTarget.set(VESSEL_X + 10, 4, VESSEL_Z + 6);
+          vCamGoalPos.set(TUG_BASE_X + 22, 11, TUG_BASE_Z + 18);
+          vCamGoalTarget.set(VESSEL_X + 16, 4.5, VESSEL_Z + 6);
         }
         camera.position.lerp(vCamGoalPos, 0.07);
         controls.target.lerp(vCamGoalTarget, 0.07);
@@ -3526,7 +3291,6 @@ export default function DeliverySimulation3DView() {
       controls.update();
       renderer.render(scene, camera);
 
-      // Throttled HUD Telemetry
       if (
         elapsed - lastTelemetryPush > 0.08 ||
         Math.abs(masterP - prevProgress) > 0.02
@@ -3568,13 +3332,13 @@ export default function DeliverySimulation3DView() {
       resizeObserver.disconnect();
       controls.removeEventListener("start", onUserControlStart);
       controls.dispose();
-      riggedWorkers.forEach((w) => w.mixer.stopAllAction());
+      calmWorkers.forEach((w) => w.mixer.stopAllAction());
       if (currentEnvRT) currentEnvRT.dispose();
       pmremGenerator.dispose();
       oceanNormals.dispose();
       concreteTex.map.dispose();
       concreteTex.bump.dispose();
-      asphaltMap.dispose();
+      roadStripeTex.dispose();
       corrugatedBump.dispose();
       contactAOTex.dispose();
       scene.traverse((obj) => {
@@ -3609,11 +3373,11 @@ export default function DeliverySimulation3DView() {
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-[10px] font-mono font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">
               <ShieldCheck className="w-3 h-3 text-indigo-400" />
-              Super Admin Exclusive | Continuous Port Digital Twin
+              Super Admin Exclusive | Drive-Through Oval Port Digital Twin
             </span>
             <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
               <Sparkles className="w-2.5 h-2.5" />
-              2 Articulated Trucks + {crewLoaded ? "5 Rigged Crew Active" : "Loading Crew..."}
+              2 Articulated Trucks + {crewLoaded ? "5 Motion-Capture Crew" : "Loading Crew..."}
             </span>
           </div>
           <h1 className="text-base sm:text-lg font-black tracking-tight uppercase font-mono text-white flex items-center gap-2">
@@ -3621,7 +3385,7 @@ export default function DeliverySimulation3DView() {
             <span>Simulasi 3D Pengiriman Gudang ke Kapal</span>
           </h1>
           <p className="text-xs text-slate-400">
-            Alur kontinu 2 semi-trailer gandengan (*fifth-wheel steering*), petugas pelabuhan ber-skeleton luwes, <strong className="text-amber-300">MV. Arimbi Baruna (4 Lattice Crane)</strong> &amp; <strong className="text-orange-300">TB. Bahtera Perkasa</strong>.
+            Jalur sirkulasi oval satu arah (*drive-through canopy*), semi-trailer gandengan mulus, kru pelabuhan *motion-capture*, <strong className="text-amber-300">MV. Arimbi Baruna (4 Crane)</strong> &amp; <strong className="text-orange-300">TB. Bahtera Perkasa</strong>.
           </p>
         </div>
 
@@ -3694,7 +3458,7 @@ export default function DeliverySimulation3DView() {
           {(
             [
               { id: "OVERVIEW", label: "Panorama", icon: Sparkles },
-              { id: "WAREHOUSE", label: "Gudang", icon: Warehouse },
+              { id: "WAREHOUSE", label: "Kanopi Gudang", icon: Warehouse },
               { id: "TRUCK", label: "Ikuti Truk", icon: Truck },
               { id: "CREW", label: "Kru & Dermaga", icon: Users },
               { id: "CRANES", label: "Dek 4 Crane", icon: Anchor },
@@ -3733,7 +3497,7 @@ export default function DeliverySimulation3DView() {
               <Gauge className="w-3.5 h-3.5 text-emerald-400" />
               Live Port Telemetry
             </span>
-            <span className="text-emerald-400">2 FLEET LOOP</span>
+            <span className="text-emerald-400">OVAL LOOP</span>
           </div>
           <div className="grid grid-cols-2 gap-2 text-[11px]">
             <div className="bg-slate-900/90 rounded-xl p-2 border border-slate-800/80">
