@@ -1213,9 +1213,35 @@ async function fetcher<T>(url: string, options: RequestInit = {}): Promise<T> {
 
       // --- 1. MATERIAL REQUESTS (TUG 5) ---
       if (path === "/api/material-requests" && method === "GET") {
-        const { data, error } = await supabase.from("material_requests").select("*").order("request_date", { ascending: false }).order("request_number", { ascending: false });
-        if (!error && Array.isArray(data)) {
-          const tug5Only = data.filter(r => 
+        const allMRRows: any[] = [];
+        const pageSize = 1000;
+        let from = 0;
+        let fetchError: any = null;
+
+        while (true) {
+          const { data, error } = await supabase
+            .from("material_requests")
+            .select("*")
+            .order("request_date", { ascending: false })
+            .order("request_number", { ascending: false })
+            .range(from, from + pageSize - 1);
+
+          if (error) {
+            fetchError = error;
+            break;
+          }
+          if (!Array.isArray(data) || data.length === 0) {
+            break;
+          }
+          allMRRows.push(...data);
+          if (data.length < pageSize) {
+            break;
+          }
+          from += pageSize;
+        }
+
+        if (!fetchError && allMRRows.length > 0) {
+          const tug5Only = allMRRows.filter(r =>
             r && r.tug_type !== "TUG6" && !r.request_number?.startsWith("MR6-") && !(r.tug6_number && !r.tug5_number)
           );
           localMaterialRequests = tug5Only as any;
