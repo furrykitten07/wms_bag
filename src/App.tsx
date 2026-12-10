@@ -61,6 +61,7 @@ import ScheduledMaintenanceModal from "./components/ScheduledMaintenanceModal.js
 import LoginAndLogsView from "./components/LoginAndLogsView.js";
 import CriticalSparePartsAdminView from "./components/CriticalSparePartsAdminView.js";
 import DeliverySimulation3DView from "./components/DeliverySimulation3DView.js";
+import ApiBridgeAdminView from "./components/ApiBridgeAdminView.js";
 import SessionTimeoutManager from "./components/SessionTimeoutManager.js";
 import LogoutConfirmModal from "./components/LogoutConfirmModal.js";
 import ErrorBoundary from "./components/ErrorBoundary.js";
@@ -1747,6 +1748,15 @@ export default function App() {
           {/* Simulasi 3D Pengiriman Gudang ke Kapal (Super Admin only, Standalone) */}
           {currentTab === "delivery-3d" && isSuperAdmin && (
             <DeliverySimulation3DView />
+          )}
+
+          {/* Jembatan API Eksternal ke TUG 5 (Super Admin only) */}
+          {currentTab === "api-bridge" && isSuperAdmin && currentUser && (
+            <ApiBridgeAdminView
+              currentUser={currentUser}
+              materialRequests={materialRequests}
+              onRefresh={syncAllTables}
+            />
           )}
 
         </main>

@@ -26,7 +26,8 @@ import {
   AlertOctagon,
   Warehouse,
   Eye,
-  Box
+  Box,
+  Link2
 } from "lucide-react";
 import { UserRole, User } from "../types.js";
 
@@ -345,6 +346,27 @@ export default function Sidebar({
         {/* Khusus Role Super Admin: Login & Activity Logs & Mode Maintenance */}
         {(currentUser?.role === UserRole.SUPER_ADMIN || currentUser?.username?.toLowerCase() === "superadmin") && (
           <>
+            <button
+              onClick={() => setCurrentTab("api-bridge")}
+              className={`flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold tracking-tight transition-all duration-150 cursor-pointer ${
+                currentTab === "api-bridge"
+                  ? "bg-indigo-600 text-white border border-indigo-700 shadow-xs font-bold"
+                  : "text-indigo-800 bg-indigo-50/70 hover:bg-indigo-100/80 border border-indigo-200/70"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <Link2 className={`w-4 h-4 ${currentTab === "api-bridge" ? "text-white" : "text-indigo-600"} shrink-0`} />
+                <span>Jembatan API TUG 5</span>
+              </div>
+              <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono font-black uppercase ${
+                currentTab === "api-bridge"
+                  ? "bg-white/20 text-white"
+                  : "bg-indigo-600 text-white"
+              }`}>
+                API
+              </span>
+            </button>
+
             <button
               onClick={() => setCurrentTab("delivery-3d")}
               className={`flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold tracking-tight transition-all duration-150 cursor-pointer ${
