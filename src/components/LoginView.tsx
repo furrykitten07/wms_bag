@@ -252,7 +252,7 @@ export default function LoginView({
 
       {/* Bottom Legal Footer */}
       <div className="w-full max-w-7xl mx-auto px-6 py-5 border-t border-slate-200/60 flex flex-col md:flex-row items-center justify-between gap-2.5 text-[9px] text-slate-400 font-mono font-bold shrink-0 z-10">
-        <span>© 2026 PT. PELAYARAN BAHTERA ADHIGUNA (MEMBER OF PLN INDONESIA POWER). ALL RIGHTS RESERVED.</span>
+        <span>© 2026 PT. PELAYARAN BAHTERA ADHIGUNA (MEMBER OF PLN ENERGI PRIMER INDONESIA). ALL RIGHTS RESERVED.</span>
       </div>
 
     </div>
