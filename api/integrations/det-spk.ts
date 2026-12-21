@@ -281,7 +281,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
       let vesselName = "Kartini Baruna";
       for (const r of groupRows) {
-        const exp = cleanStr(r.nama_kapal || r.vessel_name);
+        const exp = cleanStr(r.kapal_name || r.nama_kapal || r.vessel_name);
         if (exp) {
           vesselName = exp;
           break;
@@ -299,7 +299,9 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
       let reqDate: string | null = null;
       for (const r of groupRows) {
+        const spkObj = r.spk && typeof r.spk === "object" ? (r.spk as Record<string, unknown>) : null;
         reqDate =
+          parseValidDate(spkObj?.date_spk) ||
           parseValidDate(r.request_date) ||
           parseValidDate(r.tanggal) ||
           parseValidDate(r.received) ||

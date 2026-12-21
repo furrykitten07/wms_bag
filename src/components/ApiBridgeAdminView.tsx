@@ -16,7 +16,6 @@ import {
   Inbox,
   History,
   Settings,
-  FlaskConical,
   Eye,
   EyeOff,
   CheckCircle2,
@@ -25,8 +24,13 @@ import {
   ChevronUp,
   Trash2,
   Database,
-  ArrowRight,
-  Lock
+  Lock,
+  Filter,
+  Search,
+  SlidersHorizontal,
+  Server,
+  Sparkles,
+  Wrench
 } from "lucide-react";
 import { MaterialRequest, User } from "../types.js";
 import { supabase, isSupabaseConfigured } from "../supabaseClient.js";
@@ -35,7 +39,9 @@ import {
   ApiBridgeInboxBatch,
   ApiBridgeLogEntry,
   DEFAULT_API_BRIDGE_CONFIG,
+  DetSpkRawRow,
   KAPAL_CODE_MAP,
+  StagedSpkPreview,
   buildMaterialRequestsFromStagedSpks,
   getMaxTug5SeqNumber,
   normalizeIncomingPayloadToRows,
@@ -93,58 +99,56 @@ function generateRandomApiKey(): string {
   return `BAG-WMS-${new Date().getFullYear()}-${suffix}`;
 }
 
-function buildSamplePayload(watermarkNo: number) {
-  const next1 = Math.max(44470, watermarkNo + 1);
-  const today = new Date().toISOString().split("T")[0];
+function getDefaultMonthRange(): { start: string; end: string } {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const lastDay = new Date(y, m, 0).getDate();
   return {
-    source: "Ship Management System (SMS)",
-    rows: [
-      {
-        no: next1,
-        no_spk: "P40201",
-        kapal: "7",
-        uraian_spk: "FUEL INJECTOR NOZZLE MAIN ENGINE",
-        part_no: "W32-FIN-8840",
-        jumlah: 4,
-        satuan: "pcs",
-        harga_satuan: 2450000,
-        received: today
-      },
-      {
-        no: next1 + 1,
-        no_spk: "P40201",
-        kapal: "7",
-        uraian_spk: "O-RING VITON KIT INJECTOR",
-        part_no: "W32-ORK-220",
-        jumlah: 4,
-        satuan: "set",
-        harga_satuan: 385000,
-        received: today
-      },
-      {
-        no: next1 + 2,
-        no_spk: "P40205",
-        kapal: "16",
-        uraian_spk: "BEARING SKF 6310-2Z/C3",
-        part_no: "SKF-6310-2ZC3",
-        jumlah: 6,
-        satuan: "pcs",
-        harga_satuan: 315000,
-        received: today
-      },
-      {
-        no: next1 + 3,
-        no_spk: "P40040",
-        kapal: "16",
-        uraian_spk: "BEARING 6208-ZZ (CONTOH DUPLIKAT SPK NOVEMBER)",
-        part_no: "-",
-        jumlah: 5,
-        satuan: "pcs",
-        harga_satuan: 113000,
-        received: today
-      }
-    ]
+    start: `${y}-${String(m).padStart(2, "0")}-01`,
+    end: `${y}-${String(m).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`
   };
+}
+
+async function fetchLiveSupabaseTug5State(): Promise<{
+  existingSpks: Set<string>;
+  maxSeq: number;
+}> {
+  const existingSpks = new Set<string>();
+  let maxSeq = 836;
+  if (!isSupabaseConfigured) {
+    return { existingSpks, maxSeq };
+  }
+
+  const pageSize = 1000;
+  let from = 0;
+  while (true) {
+    const { data, error } = await supabase
+      .from("material_requests")
+      .select("request_number, tug5_number, work_order_ref")
+      .range(from, from + pageSize - 1);
+
+    if (error || !Array.isArray(data) || data.length === 0) break;
+
+    for (const row of data) {
+      const reqNum = String(row.request_number || "");
+      if (reqNum.startsWith("MR6-")) continue;
+
+      const spk = String(row.work_order_ref || "").trim().toUpperCase();
+      if (spk) existingSpks.add(spk);
+
+      const m1 = reqNum.match(/^MR-\d{4}-(\d+)$/);
+      if (m1 && Number(m1[1]) < 90000) maxSeq = Math.max(maxSeq, Number(m1[1]));
+
+      const m2 = String(row.tug5_number || "").match(/^TUG5-\d{4}-(\d+)$/);
+      if (m2 && Number(m2[1]) < 90000) maxSeq = Math.max(maxSeq, Number(m2[1]));
+    }
+
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return { existingSpks, maxSeq };
 }
 
 export default function ApiBridgeAdminView({
@@ -153,8 +157,8 @@ export default function ApiBridgeAdminView({
   onRefresh
 }: ApiBridgeAdminViewProps) {
   const [activeSubTab, setActiveSubTab] = useState<
-    "config" | "inbox" | "simulator" | "logs"
-  >("config");
+    "pull" | "inbox" | "config" | "logs"
+  >("pull");
 
   const [config, setConfig] = useState<ApiBridgeConfig>(DEFAULT_API_BRIDGE_CONFIG);
   const [inboxBatches, setInboxBatches] = useState<ApiBridgeInboxBatch[]>([]);
@@ -168,29 +172,63 @@ export default function ApiBridgeAdminView({
     text: string;
   } | null>(null);
 
-  // Pull API test state
-  const [pullBusy, setPullBusy] = useState<boolean>(false);
-  const [pullTestResult, setPullTestResult] = useState<string | null>(null);
+  // Server Environment Variable status for DET_SPK_API_KEY
+  const [envStatus, setEnvStatus] = useState<{
+    checked: boolean;
+    configured: boolean;
+    baseHost: string;
+    baseUrl: string;
+  }>({
+    checked: false,
+    configured: false,
+    baseHost: "sertifikasibag.com",
+    baseUrl: "https://sertifikasibag.com/logistik_home/api/det_spk.php"
+  });
 
-  // Inbox selection & sync state
+  // Selective Pull Filters (Step 1)
+  const defaultRange = useMemo(() => getDefaultMonthRange(), []);
+  const [pullMode, setPullMode] = useState<"FILTER" | "AFTER_NO">("FILTER");
+  const [filterSpkDateFrom, setFilterSpkDateFrom] = useState<string>(defaultRange.start);
+  const [filterSpkDateTo, setFilterSpkDateTo] = useState<string>(defaultRange.end);
+  const [filterKapal, setFilterKapal] = useState<string>("");
+  const [filterNoSpk, setFilterNoSpk] = useState<string>("");
+  const [filterQuery, setFilterQuery] = useState<string>("");
+  const [filterReceivedOnly, setFilterReceivedOnly] = useState<boolean>(false);
+  const [filterAfterNo, setFilterAfterNo] = useState<number>(44469);
+
+  // Pull Preview & Selective Curation State (Steps 2 & 3)
+  const [pullLoading, setPullLoading] = useState<boolean>(false);
+  const [pullSummary, setPullSummary] = useState<{
+    sourceMode: "FILTER" | "AFTER_NO";
+    totalRows: number;
+    pagesFetched: number;
+    elapsedMs: number;
+    hasMore: boolean;
+    lastNo: number;
+    fetchedAt: string;
+  } | null>(null);
+  const [previewSpks, setPreviewSpks] = useState<StagedSpkPreview[]>([]);
+  const [previewFilterTab, setPreviewFilterTab] = useState<"NEW" | "ALL" | "DUP">("NEW");
+  const [previewSearch, setPreviewSearch] = useState<string>("");
+  // Default = EMPTY (no auto select-all!) so Super Admin manually curates SPKs
+  const [selectedPreviewSpks, setSelectedPreviewSpks] = useState<Record<string, boolean>>({});
+  // Per-item selection inside each SPK: spkNumber -> itemIdx -> boolean (default true per item)
+  const [excludedItemKeys, setExcludedItemKeys] = useState<Record<string, boolean>>({});
+  const [expandedPreviewSpk, setExpandedPreviewSpk] = useState<string | null>(null);
+  const [publishingSelected, setPublishingSelected] = useState<boolean>(false);
+
+  // Webhook Inbox state
   const [selectedSpksByBatch, setSelectedSpksByBatch] = useState<
     Record<string, Record<string, boolean>>
   >({});
-  const [expandedSpkKey, setExpandedSpkKey] = useState<string | null>(null);
+  const [expandedInboxSpkKey, setExpandedInboxSpkKey] = useState<string | null>(null);
   const [syncingBatchId, setSyncingBatchId] = useState<string | null>(null);
   const [inboxFilter, setInboxFilter] = useState<"ALL" | "PENDING" | "SYNCED">("ALL");
-
-  // Simulator state
-  const [simJsonText, setSimJsonText] = useState<string>(() =>
-    JSON.stringify(buildSamplePayload(44469), null, 2)
-  );
-  const [simBusy, setSimBusy] = useState<boolean>(false);
 
   const originUrl =
     typeof window !== "undefined" ? window.location.origin : "https://your-wms.vercel.app";
   const webhookUrl = `${originUrl}/api/integrations/det-spk`;
 
-  // Live case-insensitive set of all existing TUG 5 SPK numbers
   const existingTug5SpkSet = useMemo(() => {
     const set = new Set<string>();
     for (const mr of materialRequests || []) {
@@ -206,7 +244,7 @@ export default function ApiBridgeAdminView({
     setStatusBanner({ type, text });
     window.setTimeout(() => {
       setStatusBanner((prev) => (prev?.text === text ? null : prev));
-    }, 6000);
+    }, 7000);
   };
 
   const copyText = (id: string, text: string) => {
@@ -214,6 +252,26 @@ export default function ApiBridgeAdminView({
       setCopiedId(id);
       window.setTimeout(() => setCopiedId(null), 2000);
     });
+  };
+
+  const checkServerEnvStatus = async () => {
+    try {
+      const res = await fetch("/api/integrations/pull-proxy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "CHECK_ENV_STATUS" })
+      });
+      if (!res.ok) throw new Error("Proxy belum aktif di lokal");
+      const json = await res.json();
+      setEnvStatus({
+        checked: true,
+        configured: Boolean(json.env_configured),
+        baseHost: json.base_host || "sertifikasibag.com",
+        baseUrl: json.base_url || "https://sertifikasibag.com/logistik_home/api/det_spk.php"
+      });
+    } catch {
+      setEnvStatus((prev) => ({ ...prev, checked: true, configured: false }));
+    }
   };
 
   const loadAllBridgeState = async () => {
@@ -230,7 +288,7 @@ export default function ApiBridgeAdminView({
       const ll = localStorage.getItem(LOCAL_LOGS_KEY);
       if (ll) resolvedLogs = JSON.parse(ll);
     } catch {
-      // ignore local parse errors
+      // ignore
     }
 
     if (isSupabaseConfigured) {
@@ -265,7 +323,6 @@ export default function ApiBridgeAdminView({
         }
 
         if (!inboxRes.error && Array.isArray(inboxRes.data)) {
-          // Deduplicate inbox batches by batch.id (latest status record wins!)
           const batchMap = new Map<string, ApiBridgeInboxBatch>();
           for (const row of inboxRes.data) {
             if (!row.details) continue;
@@ -275,7 +332,7 @@ export default function ApiBridgeAdminView({
                 batchMap.set(parsed.id, parsed);
               }
             } catch {
-              // ignore malformed
+              // ignore
             }
           }
           resolvedInbox = Array.from(batchMap.values()).sort((a, b) =>
@@ -303,26 +360,22 @@ export default function ApiBridgeAdminView({
     }
 
     setConfig(resolvedConfig);
+    setFilterAfterNo(resolvedConfig.last_synced_no || 44469);
     setInboxBatches(resolvedInbox);
     setLogs(resolvedLogs);
 
-    // Pre-select all non-duplicate SPKs for pending batches
-    const initialSelections: Record<string, Record<string, boolean>> = {};
+    // Webhook inbox starts unchecked so user curates manually as well
+    const initInboxSel: Record<string, Record<string, boolean>> = {};
     for (const batch of resolvedInbox) {
-      const sel: Record<string, boolean> = {};
-      for (const spk of batch.spks || []) {
-        const liveDup =
-          spk.is_duplicate || existingTug5SpkSet.has(spk.spk_number.trim().toUpperCase());
-        sel[spk.spk_number] = !liveDup;
-      }
-      initialSelections[batch.id] = sel;
+      initInboxSel[batch.id] = {};
     }
-    setSelectedSpksByBatch(initialSelections);
+    setSelectedSpksByBatch(initInboxSel);
     setLoading(false);
   };
 
   useEffect(() => {
     loadAllBridgeState();
+    checkServerEnvStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -402,229 +455,281 @@ export default function ApiBridgeAdminView({
     }
   };
 
-  const handleSaveConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingConfig(true);
+  // ===========================================================================
+  // STEP 1: PULL PREVIEW FROM det_spk.php VIA VERCEL SERVER ENV PROXY
+  // ===========================================================================
+  const handlePullPreview = async () => {
+    setPullLoading(true);
     try {
-      await persistConfig(config, "SAVE_BRIDGE_CONFIG");
-      showToast(
-        "success",
-        "Konfigurasi Jembatan API & API Key berhasil disimpan dan aktif untuk endpoint Vercel."
-      );
-    } catch (err) {
-      showToast(
-        "error",
-        err instanceof Error ? err.message : "Gagal menyimpan konfigurasi API Bridge."
-      );
-    } finally {
-      setSavingConfig(false);
-    }
-  };
+      const filters: Record<string, unknown> = {
+        per_page: 500,
+        max_pages: 6,
+        sort: "no_asc"
+      };
 
-  const handlePullExternalApi = async (stageIntoInbox: boolean) => {
-    if (!config.pull_endpoint_url.trim()) {
-      showToast("error", "Isi URL Pull API eksternal terlebih dahulu.");
-      return;
-    }
-    setPullBusy(true);
-    setPullTestResult(null);
-    try {
-      const urlWithWatermark = config.pull_endpoint_url
-        .replace("{last_no}", String(config.last_synced_no))
-        .trim();
+      if (pullMode === "AFTER_NO") {
+        filters.after_no = Math.max(0, Number(filterAfterNo) || 0);
+      } else {
+        if (filterSpkDateFrom.trim()) filters.spk_date_from = filterSpkDateFrom.trim();
+        if (filterSpkDateTo.trim()) filters.spk_date_to = filterSpkDateTo.trim();
+        if (filterKapal.trim()) filters.kapal = filterKapal.trim();
+        if (filterNoSpk.trim()) {
+          filters.no_spk = filterNoSpk.trim();
+          filters.match = "partial";
+        }
+        if (filterQuery.trim()) filters.q = filterQuery.trim();
+        if (filterReceivedOnly) filters.received_only = true;
+      }
 
       const res = await fetch("/api/integrations/pull-proxy", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          url: urlWithWatermark,
-          authType: config.pull_auth_type,
-          authHeader: config.pull_auth_header,
-          authValue: config.pull_auth_value
+          mode: "SERVER_ENV_SMS",
+          filters
         })
       });
-      const json = await res.json();
 
+      const json = await res.json();
       if (!res.ok || !json.ok) {
-        const errMsg = json.error || `HTTP ${json.http_status || res.status}`;
-        setPullTestResult(`Gagal terhubung: ${errMsg}`);
-        await appendBridgeLog({
-          id: `log-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          action: stageIntoInbox ? "PULL_API_SYNC" : "PULL_API_TEST",
-          source: config.target_system_name,
-          status: "ERROR",
-          http_status: json.http_status || res.status,
-          received_rows: 0,
-          new_spks: 0,
-          duplicate_spks: 0,
-          max_no: config.last_synced_no,
-          message: errMsg,
-          operator: currentUser.name || currentUser.username
-        });
-        showToast("error", `Uji Pull API gagal: ${errMsg}`);
-        return;
+        throw new Error(json.error || `HTTP ${json.http_status || res.status}`);
       }
 
-      const rows = normalizeIncomingPayloadToRows(json.data);
-      setPullTestResult(
-        `Terhubung (HTTP ${json.http_status}, ${json.elapsed_ms} ms) — terdeteksi ${rows.length} baris data.`
-      );
+      const rows: DetSpkRawRow[] = normalizeIncomingPayloadToRows(json.data);
+      // Live duplicate check against Supabase right when preview loads!
+      const liveState = await fetchLiveSupabaseTug5State();
+      const mergedExisting = new Set<string>([
+        ...existingTug5SpkSet,
+        ...liveState.existingSpks
+      ]);
 
-      if (stageIntoInbox) {
-        if (rows.length === 0) {
-          showToast("info", "Endpoint merespons sukses, tetapi tidak ada baris det_spk baru.");
-          return;
-        }
-        const batch = stageDetSpkRowsForTug5(
-          rows,
-          existingTug5SpkSet,
-          config.last_synced_no,
-          {
-            source: config.target_system_name,
-            mode: "PULL_API"
-          }
-        );
-        await persistInboxBatch(batch, "PULL_STAGED");
-        await appendBridgeLog({
-          id: `log-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          action: "PULL_API_STAGED",
-          source: config.target_system_name,
-          status: batch.new_spk_count > 0 ? "SUCCESS" : "SKIPPED",
-          http_status: json.http_status,
-          received_rows: batch.total_raw_rows,
-          new_spks: batch.new_spk_count,
-          duplicate_spks: batch.duplicate_spk_count,
-          max_no: batch.max_row_no,
-          message: `Pull API menarik ${batch.total_raw_rows} baris (${batch.new_spk_count} SPK baru, ${batch.duplicate_spk_count} duplikat, ${batch.skipped_by_watermark_rows} baris lama dilewati).`,
-          operator: currentUser.name || currentUser.username
-        });
+      const staged = stageDetSpkRowsForTug5(rows, mergedExisting, config.last_synced_no, {
+        ignoreWatermark: pullMode === "FILTER",
+        source: envStatus.baseHost || "sertifikasibag.com",
+        mode: "PULL_API"
+      });
 
-        const sel: Record<string, boolean> = {};
-        batch.spks.forEach((s) => {
-          sel[s.spk_number] = !s.is_duplicate;
-        });
-        setSelectedSpksByBatch((prev) => ({ ...prev, [batch.id]: sel }));
-        setActiveSubTab("inbox");
+      setPreviewSpks(staged.spks);
+      // IMPORTANT: Start with ZERO selected so user curates manually!
+      setSelectedPreviewSpks({});
+      setExcludedItemKeys({});
+      setExpandedPreviewSpk(null);
+      setPreviewFilterTab(staged.new_spk_count > 0 ? "NEW" : "ALL");
+      setPullSummary({
+        sourceMode: pullMode,
+        totalRows: Number(json.total_rows || rows.length),
+        pagesFetched: Number(json.pages_fetched || 1),
+        elapsedMs: Number(json.elapsed_ms || 0),
+        hasMore: Boolean(json.has_more),
+        lastNo: Number(json.last_no || staged.max_row_no || config.last_synced_no),
+        fetchedAt: new Date().toISOString()
+      });
+
+      await appendBridgeLog({
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        action: pullMode === "AFTER_NO" ? "PREVIEW_AFTER_NO" : "PREVIEW_FILTERED",
+        source: envStatus.baseHost || "sertifikasibag.com",
+        status: staged.new_spk_count > 0 ? "SUCCESS" : "SKIPPED",
+        http_status: Number(json.http_status || 200),
+        received_rows: rows.length,
+        new_spks: staged.new_spk_count,
+        duplicate_spks: staged.duplicate_spk_count,
+        max_no: Number(json.last_no || staged.max_row_no || config.last_synced_no),
+        message: `Pratinjau menarik ${rows.length} baris (${json.pages_fetched || 1} hal): ${staged.new_spk_count} SPK baru siap dipilah, ${staged.duplicate_spk_count} duplikat dikunci. Belum masuk TUG 5.`,
+        operator: currentUser.name || currentUser.username
+      });
+
+      if (rows.length === 0) {
         showToast(
-          "success",
-          `Berhasil menarik ${batch.new_spk_count} SPK baru ke Kotak Masuk (${batch.duplicate_spk_count} duplikat otomatis disaring).`
+          "info",
+          "Koneksi sukses, tetapi tidak ada data det_spk yang cocok dengan filter tersebut."
         );
       } else {
-        showToast("success", `Koneksi berhasil (${json.elapsed_ms} ms).`);
+        showToast(
+          "success",
+          `Pratinjau siap: ${staged.new_spk_count} SPK baru untuk Anda pilah, ${staged.duplicate_spk_count} SPK duplikat otomatis terkunci. Belum ada data yang masuk TUG 5.`
+        );
       }
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
-          : "Server proxy Pull API belum aktif di lokal (akan aktif penuh setelah deploy Vercel).";
-      setPullTestResult(`Error: ${msg}`);
+          : "Gagal menarik data dari API det_spk.php.";
       showToast("error", msg);
+      await appendBridgeLog({
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        action: "PREVIEW_PULL_ERROR",
+        source: envStatus.baseHost || "sertifikasibag.com",
+        status: "ERROR",
+        http_status: 500,
+        received_rows: 0,
+        new_spks: 0,
+        duplicate_spks: 0,
+        max_no: config.last_synced_no,
+        message: msg,
+        operator: currentUser.name || currentUser.username
+      });
     } finally {
-      setPullBusy(false);
+      setPullLoading(false);
     }
   };
 
-  const handleRunSimulator = async (hitLiveWebhook: boolean) => {
-    setSimBusy(true);
-    try {
-      const parsed = JSON.parse(simJsonText);
-      const rawRows = normalizeIncomingPayloadToRows(parsed);
-      if (rawRows.length === 0) {
-        showToast("error", "Payload JSON harus berisi array baris det_spk atau objek { rows: [...] }.");
-        return;
-      }
-
-      if (hitLiveWebhook) {
-        const res = await fetch("/api/integrations/det-spk", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-API-KEY": config.api_key
-          },
-          body: JSON.stringify(parsed)
-        });
-        const json = await res.json();
-        if (!res.ok || !json.ok) {
-          throw new Error(json.error || `HTTP ${res.status}`);
-        }
-        await loadAllBridgeState();
-        if (json.synced_to_tug5_now > 0) {
-          await onRefresh();
-        }
-        setActiveSubTab("inbox");
-        showToast(
-          "success",
-          `Webhook live merespons HTTP 201: ${json.new_spks} SPK baru diterima, ${json.duplicate_spks_skipped} duplikat dilewati.`
-        );
-      } else {
-        const batch = stageDetSpkRowsForTug5(
-          rawRows,
-          existingTug5SpkSet,
-          config.last_synced_no,
-          {
-            source:
-              typeof parsed === "object" && parsed && "source" in parsed
-                ? String(parsed.source)
-                : "Simulator Super Admin",
-            mode: "SIMULATOR"
-          }
-        );
-        await persistInboxBatch(batch, "SIMULATOR_STAGED");
-        await appendBridgeLog({
-          id: `log-${Date.now()}`,
-          timestamp: new Date().toISOString(),
-          action: "SIMULATOR_TEST",
-          source: batch.source,
-          status: batch.new_spk_count > 0 ? "SUCCESS" : "SKIPPED",
-          http_status: 201,
-          received_rows: batch.total_raw_rows,
-          new_spks: batch.new_spk_count,
-          duplicate_spks: batch.duplicate_spk_count,
-          max_no: batch.max_row_no,
-          message: `Uji simulasi: ${batch.new_spk_count} SPK baru siap review, ${batch.duplicate_spk_count} SPK duplikat disaring.`,
-          operator: currentUser.name || currentUser.username
-        });
-
-        const sel: Record<string, boolean> = {};
-        batch.spks.forEach((s) => {
-          sel[s.spk_number] = !s.is_duplicate;
-        });
-        setSelectedSpksByBatch((prev) => ({ ...prev, [batch.id]: sel }));
-        setActiveSubTab("inbox");
-        showToast(
-          "success",
-          `Simulasi masuk Kotak Masuk: ${batch.new_spk_count} SPK baru, ${batch.duplicate_spk_count} SPK duplikat otomatis ditandai.`
-        );
-      }
-    } catch (err) {
-      showToast(
-        "error",
-        err instanceof Error ? err.message : "Format JSON tidak valid atau endpoint gagal dihubungi."
-      );
-    } finally {
-      setSimBusy(false);
-    }
-  };
-
-  const handleSyncBatchToTug5 = async (batch: ApiBridgeInboxBatch) => {
-    const selectionMap = selectedSpksByBatch[batch.id] || {};
-    const chosenSpks = batch.spks.filter((spk) => {
-      const liveDup = existingTug5SpkSet.has(spk.spk_number.trim().toUpperCase());
-      return !liveDup && selectionMap[spk.spk_number];
+  // Filtered preview list (live-checked against existingTug5SpkSet)
+  const annotatedPreviewSpks = useMemo(() => {
+    return previewSpks.map((spk) => {
+      const liveDup =
+        spk.is_duplicate || existingTug5SpkSet.has(spk.spk_number.trim().toUpperCase());
+      return { ...spk, is_duplicate: liveDup };
     });
+  }, [previewSpks, existingTug5SpkSet]);
 
-    if (chosenSpks.length === 0) {
-      showToast("info", "Tidak ada SPK baru yang dipilih untuk disinkronkan ke TUG 5.");
+  const filteredPreviewSpks = useMemo(() => {
+    const q = previewSearch.trim().toLowerCase();
+    return annotatedPreviewSpks.filter((spk) => {
+      if (previewFilterTab === "NEW" && spk.is_duplicate) return false;
+      if (previewFilterTab === "DUP" && !spk.is_duplicate) return false;
+      if (!q) return true;
+      const inHeader =
+        spk.spk_number.toLowerCase().includes(q) ||
+        spk.vessel_name.toLowerCase().includes(q) ||
+        (spk.title_spk || "").toLowerCase().includes(q) ||
+        (spk.vendor_name || "").toLowerCase().includes(q);
+      if (inHeader) return true;
+      return spk.items.some(
+        (it) =>
+          it.spare_part_name.toLowerCase().includes(q) ||
+          it.part_number.toLowerCase().includes(q)
+      );
+    });
+  }, [annotatedPreviewSpks, previewFilterTab, previewSearch]);
+
+  const previewCounts = useMemo(() => {
+    let newSpks = 0;
+    let dupSpks = 0;
+    let selectedSpksCount = 0;
+    let selectedItemsCount = 0;
+    let serviceRowsInSelected = 0;
+
+    for (const spk of annotatedPreviewSpks) {
+      if (spk.is_duplicate) {
+        dupSpks += 1;
+        continue;
+      }
+      newSpks += 1;
+      if (selectedPreviewSpks[spk.spk_number]) {
+        const activeItems = spk.items.filter(
+          (_, idx) => !excludedItemKeys[`${spk.spk_number}::${idx}`]
+        );
+        if (activeItems.length > 0) {
+          selectedSpksCount += 1;
+          selectedItemsCount += activeItems.length;
+          serviceRowsInSelected += activeItems.filter((it) => it.is_service_item).length;
+        }
+      }
+    }
+    return {
+      newSpks,
+      dupSpks,
+      selectedSpksCount,
+      selectedItemsCount,
+      serviceRowsInSelected
+    };
+  }, [annotatedPreviewSpks, selectedPreviewSpks, excludedItemKeys]);
+
+  const handleSelectVisibleNewSpks = () => {
+    const next = { ...selectedPreviewSpks };
+    for (const spk of filteredPreviewSpks) {
+      if (!spk.is_duplicate) next[spk.spk_number] = true;
+    }
+    setSelectedPreviewSpks(next);
+  };
+
+  const handleClearPreviewSelection = () => {
+    setSelectedPreviewSpks({});
+  };
+
+  const handleUncheckAllServiceItems = () => {
+    const next = { ...excludedItemKeys };
+    let count = 0;
+    for (const spk of annotatedPreviewSpks) {
+      if (spk.is_duplicate) continue;
+      spk.items.forEach((it, idx) => {
+        if (it.is_service_item) {
+          next[`${spk.spk_number}::${idx}`] = true;
+          count += 1;
+        }
+      });
+    }
+    setExcludedItemKeys(next);
+    showToast(
+      "info",
+      count > 0
+        ? `${count} baris jasa/biaya otomatis dilepas centangnya agar hanya barang gudang yang masuk ke TUG 5.`
+        : "Tidak ditemukan baris jasa pada pratinjau saat ini."
+    );
+  };
+
+  // ===========================================================================
+  // STEP 4: PUBLISH ONLY CURATED SPKs & ITEMS TO TUG 5 (2-LAYER DEDUP CHECK!)
+  // ===========================================================================
+  const handlePublishSelectedPreviewToTug5 = async () => {
+    const candidateSpks: StagedSpkPreview[] = [];
+    for (const spk of annotatedPreviewSpks) {
+      if (spk.is_duplicate || !selectedPreviewSpks[spk.spk_number]) continue;
+      const keptItems = spk.items.filter(
+        (_, idx) => !excludedItemKeys[`${spk.spk_number}::${idx}`]
+      );
+      if (keptItems.length > 0) {
+        candidateSpks.push({
+          ...spk,
+          item_count: keptItems.length,
+          items: keptItems
+        });
+      }
+    }
+
+    if (candidateSpks.length === 0) {
+      showToast("info", "Pilih minimal 1 SPK baru beserta itemnya terlebih dahulu.");
       return;
     }
 
-    setSyncingBatchId(batch.id);
+    setPublishingSelected(true);
     try {
-      const maxSeq = getMaxTug5SeqNumber(materialRequests);
+      // LAYER 2 REAL-TIME DEDUP CHECK directly against live Supabase right before insert!
+      const liveState = await fetchLiveSupabaseTug5State();
+      const liveExisting = new Set<string>([
+        ...existingTug5SpkSet,
+        ...liveState.existingSpks
+      ]);
+
+      const safeToInsert: StagedSpkPreview[] = [];
+      const blockedLateDups: string[] = [];
+
+      for (const spk of candidateSpks) {
+        if (liveExisting.has(spk.spk_number.trim().toUpperCase())) {
+          blockedLateDups.push(spk.spk_number);
+        } else {
+          safeToInsert.push(spk);
+        }
+      }
+
+      if (safeToInsert.length === 0) {
+        showToast(
+          "info",
+          `Semua SPK yang dipilih (${blockedLateDups.join(", ")}) ternyata sudah terdaftar di TUG 5 Supabase sehingga tidak ada yang digandakan.`
+        );
+        await onRefresh();
+        return;
+      }
+
+      const maxSeq = Math.max(
+        getMaxTug5SeqNumber(materialRequests),
+        liveState.maxSeq
+      );
       const newMRs = buildMaterialRequestsFromStagedSpks(
-        chosenSpks,
+        safeToInsert,
         maxSeq,
         config.default_warehouse || "Gudang Merak"
       );
@@ -644,99 +749,195 @@ export default function ApiBridgeAdminView({
           const { error } = await supabase
             .from("material_requests")
             .upsert(chunk, { onConflict: "id" });
-          if (error) throw new Error(`Gagal simpan ke Supabase: ${error.message}`);
+          if (error) throw new Error(`Supabase gagal menyimpan: ${error.message}`);
         }
       }
 
-      const nowIso = new Date().toISOString();
-      const updatedBatch: ApiBridgeInboxBatch = {
-        ...batch,
-        status: "SYNCED",
-        synced_spk_count: chosenSpks.length,
-        synced_at: nowIso,
-        synced_by: currentUser.name || currentUser.username
-      };
+      // Only advance last_synced_no watermark automatically if user pulled via AFTER_NO AND processed all new SPKs in preview
+      const insertedSet = new Set(
+        safeToInsert.map((s) => s.spk_number.trim().toUpperCase())
+      );
+      const remainingUnselectedNew = annotatedPreviewSpks.filter(
+        (s) => !s.is_duplicate && !insertedSet.has(s.spk_number.trim().toUpperCase())
+      ).length;
 
-      await persistInboxBatch(updatedBatch, "BATCH_SYNCED_TO_TUG5");
-
-      if (batch.max_row_no > config.last_synced_no) {
+      let nextWatermark = config.last_synced_no;
+      if (
+        pullSummary?.sourceMode === "AFTER_NO" &&
+        remainingUnselectedNew === 0 &&
+        pullSummary.lastNo > config.last_synced_no
+      ) {
+        nextWatermark = pullSummary.lastNo;
         await persistConfig(
-          { ...config, last_synced_no: batch.max_row_no },
+          { ...config, last_synced_no: nextWatermark },
           "UPDATE_WATERMARK"
         );
+        setFilterAfterNo(nextWatermark);
       }
 
+      const totalInsertedItems = safeToInsert.reduce((acc, s) => acc + s.item_count, 0);
       await appendBridgeLog({
         id: `log-${Date.now()}`,
-        timestamp: nowIso,
-        action: "SYNC_INBOX_TO_TUG5",
-        source: batch.source,
+        timestamp: new Date().toISOString(),
+        action: "CURATED_SYNC_TO_TUG5",
+        source: envStatus.baseHost || "sertifikasibag.com",
         status: "SUCCESS",
         http_status: 200,
-        received_rows: chosenSpks.reduce((acc, s) => acc + s.item_count, 0),
-        new_spks: chosenSpks.length,
-        duplicate_spks: batch.spks.length - chosenSpks.length,
-        max_no: Math.max(config.last_synced_no, batch.max_row_no),
-        message: `Super Admin menyinkronkan ${chosenSpks.length} SPK baru ke tabel TUG 5 (${newMRs[0]?.tug5_number} s.d. ${newMRs[newMRs.length - 1]?.tug5_number}).`,
+        received_rows: totalInsertedItems,
+        new_spks: safeToInsert.length,
+        duplicate_spks: blockedLateDups.length,
+        max_no: nextWatermark,
+        message: `Super Admin menerbitkan ${safeToInsert.length} SPK terpilih (${totalInsertedItems} item) ke TUG 5: ${newMRs[0]?.tug5_number} s.d. ${newMRs[newMRs.length - 1]?.tug5_number}.${blockedLateDups.length > 0 ? ` (${blockedLateDups.length} duplikat terblokir di cek lapis 2)` : ""}`,
         operator: currentUser.name || currentUser.username
+      });
+
+      // Mark inserted SPKs as duplicate immediately in preview and clear their selection
+      setPreviewSpks((prev) =>
+        prev.map((spk) =>
+          insertedSet.has(spk.spk_number.trim().toUpperCase())
+            ? {
+                ...spk,
+                is_duplicate: true,
+                duplicate_reason: "Baru saja diterbitkan ke TUG 5"
+              }
+            : spk
+        )
+      );
+      setSelectedPreviewSpks((prev) => {
+        const next = { ...prev };
+        for (const spk of safeToInsert) delete next[spk.spk_number];
+        return next;
       });
 
       await onRefresh();
       showToast(
         "success",
-        `${chosenSpks.length} SPK baru berhasil masuk ke menu Permintaan Barang (TUG 5) dan patokan nomor urut diperbarui ke #${Math.max(config.last_synced_no, batch.max_row_no)}.`
+        `${safeToInsert.length} SPK terpilih (${totalInsertedItems} item) berhasil masuk ke menu Permintaan Barang TUG 5 (${newMRs[0]?.tug5_number} s.d. ${newMRs[newMRs.length - 1]?.tug5_number}).${blockedLateDups.length > 0 ? ` ${blockedLateDups.length} duplikat otomatis ditahan.` : ""}`
       );
     } catch (err) {
       showToast(
         "error",
-        err instanceof Error ? err.message : "Gagal menyinkronkan data ke TUG 5."
+        err instanceof Error ? err.message : "Gagal menerbitkan SPK terpilih ke TUG 5."
       );
+    } finally {
+      setPublishingSelected(false);
+    }
+  };
+
+  // Webhook config save & inbox handlers
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
+    try {
+      await persistConfig(config, "SAVE_BRIDGE_CONFIG");
+      setFilterAfterNo(config.last_synced_no);
+      showToast("success", "Konfigurasi Jembatan API berhasil disimpan.");
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error ? err.message : "Gagal menyimpan konfigurasi."
+      );
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleSyncInboxBatchToTug5 = async (batch: ApiBridgeInboxBatch) => {
+    const selectionMap = selectedSpksByBatch[batch.id] || {};
+    const chosenSpks = batch.spks.filter((spk) => {
+      const liveDup = existingTug5SpkSet.has(spk.spk_number.trim().toUpperCase());
+      return !liveDup && selectionMap[spk.spk_number];
+    });
+    if (chosenSpks.length === 0) {
+      showToast("info", "Centang minimal 1 SPK baru di batch ini terlebih dahulu.");
+      return;
+    }
+
+    setSyncingBatchId(batch.id);
+    try {
+      const liveState = await fetchLiveSupabaseTug5State();
+      const liveExisting = new Set<string>([
+        ...existingTug5SpkSet,
+        ...liveState.existingSpks
+      ]);
+      const safeToInsert = chosenSpks.filter(
+        (s) => !liveExisting.has(s.spk_number.trim().toUpperCase())
+      );
+      if (safeToInsert.length === 0) {
+        showToast("info", "SPK yang dipilih ternyata sudah ada di TUG 5.");
+        return;
+      }
+
+      const maxSeq = Math.max(
+        getMaxTug5SeqNumber(materialRequests),
+        liveState.maxSeq
+      );
+      const newMRs = buildMaterialRequestsFromStagedSpks(
+        safeToInsert,
+        maxSeq,
+        config.default_warehouse || "Gudang Merak"
+      );
+
+      if (isSupabaseConfigured) {
+        const sanitizedRows = newMRs.map((rec) => {
+          const clean: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(rec)) {
+            if (VALID_MR_COLUMNS.has(k)) clean[k] = v;
+          }
+          return clean;
+        });
+        for (let i = 0; i < sanitizedRows.length; i += 25) {
+          const { error } = await supabase
+            .from("material_requests")
+            .upsert(sanitizedRows.slice(i, i + 25), { onConflict: "id" });
+          if (error) throw new Error(error.message);
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      await persistInboxBatch(
+        {
+          ...batch,
+          status: "SYNCED",
+          synced_spk_count: safeToInsert.length,
+          synced_at: nowIso,
+          synced_by: currentUser.name || currentUser.username
+        },
+        "BATCH_SYNCED_TO_TUG5"
+      );
+      await appendBridgeLog({
+        id: `log-${Date.now()}`,
+        timestamp: nowIso,
+        action: "SYNC_WEBHOOK_INBOX",
+        source: batch.source,
+        status: "SUCCESS",
+        http_status: 200,
+        received_rows: safeToInsert.reduce((a, s) => a + s.item_count, 0),
+        new_spks: safeToInsert.length,
+        duplicate_spks: chosenSpks.length - safeToInsert.length,
+        max_no: Math.max(config.last_synced_no, batch.max_row_no),
+        message: `Menyinkronkan ${safeToInsert.length} SPK dari Kotak Masuk Webhook ke TUG 5.`,
+        operator: currentUser.name || currentUser.username
+      });
+      await onRefresh();
+      showToast("success", `${safeToInsert.length} SPK baru berhasil masuk ke TUG 5.`);
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "Gagal sinkronisasi.");
     } finally {
       setSyncingBatchId(null);
     }
   };
 
-  const handleDismissBatch = async (batch: ApiBridgeInboxBatch) => {
-    const updated: ApiBridgeInboxBatch = { ...batch, status: "DISMISSED" };
-    await persistInboxBatch(updated, "BATCH_DISMISSED");
-    showToast("info", `Batch ${batch.id} ditandai selesai/diabaikan.`);
-  };
-
   const pendingInboxCount = inboxBatches.filter((b) => b.status === "PENDING_REVIEW").length;
-
   const filteredInbox = inboxBatches.filter((b) => {
     if (inboxFilter === "PENDING") return b.status === "PENDING_REVIEW";
     if (inboxFilter === "SYNCED") return b.status === "SYNCED";
     return b.status !== "DISMISSED";
   });
 
-  const sampleCurlSnippet = `curl -X POST "${webhookUrl}" \\
-  -H "Content-Type: application/json" \\
-  -H "X-API-KEY: ${config.api_key}" \\
-  -d '${JSON.stringify(
-    {
-      source: config.target_system_name,
-      rows: [
-        {
-          no: config.last_synced_no + 1,
-          no_spk: "P40201",
-          kapal: "7",
-          uraian_spk: "FUEL INJECTOR NOZZLE MAIN ENGINE",
-          part_no: "W32-FIN-8840",
-          jumlah: 4,
-          satuan: "pcs",
-          harga_satuan: 2450000,
-          received: new Date().toISOString().split("T")[0]
-        }
-      ]
-    },
-    null,
-    2
-  )}'`;
-
   return (
     <div className="flex-1 overflow-y-auto bg-slate-50 p-4 sm:p-6 space-y-5">
-      {/* Executive Header */}
+      {/* Top Executive Header */}
       <div className="bg-slate-900 text-white rounded-2xl p-5 sm:p-6 shadow-lg border border-slate-800">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
@@ -747,41 +948,42 @@ export default function ApiBridgeAdminView({
               </span>
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase ${
-                  config.is_enabled
+                  envStatus.configured
                     ? "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30"
-                    : "bg-rose-500/20 text-rose-300 border border-rose-400/30"
+                    : "bg-amber-500/20 text-amber-300 border border-amber-400/30"
                 }`}
               >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full ${
-                    config.is_enabled ? "bg-emerald-400 animate-pulse" : "bg-rose-400"
-                  }`}
-                />
-                {config.is_enabled ? "Endpoint Aktif" : "Endpoint Nonaktif"}
+                <Server className="w-3 h-3" />
+                {envStatus.configured
+                  ? `API Key Aman di Vercel (${envStatus.baseHost})`
+                  : "Menunggu DET_SPK_API_KEY di Vercel Env"}
               </span>
             </div>
             <h1 className="text-lg sm:text-xl font-black tracking-tight flex items-center gap-2.5">
               <Link2 className="w-5 h-5 text-sky-400" />
-              <span>Jembatan API Eksternal ke TUG 5 (Permintaan Barang)</span>
+              <span>Jembatan API det_spk ke TUG 5 (Pilah Selektif &amp; Anti Duplikat)</span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-3xl">
-              Terima tembakan data otomatis berformat tabel{" "}
+              Tarik pratinjau data SPK dari API{" "}
               <code className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-xs">
-                det_spk
+                {envStatus.baseHost}/logistik_home/api/det_spk.php
               </code>{" "}
-              dari website lain, saring data lama &amp; SPK duplikat secara otomatis, lalu
-              sinkronkan SPK baru langsung ke TUG 5.
+              sesuai filter, pilah manual SPK dan item barangnya, lalu terbitkan hanya yang
+              Anda pilih ke TUG 5 dengan pengecekan duplikat 2 lapis.
             </p>
           </div>
 
           <button
             type="button"
-            onClick={loadAllBridgeState}
+            onClick={() => {
+              loadAllBridgeState();
+              checkServerEnvStatus();
+            }}
             disabled={loading}
             className="self-start lg:self-center inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-mono font-bold text-slate-100 cursor-pointer transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-sky-400 ${loading ? "animate-spin" : ""}`} />
-            <span>Segarkan Status</span>
+            <span>Segarkan</span>
           </button>
         </div>
 
@@ -789,54 +991,88 @@ export default function ApiBridgeAdminView({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5">
           <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
             <div className="text-[10px] font-mono uppercase text-slate-400">
-              Patokan Nomor Terakhir (no)
-            </div>
-            <div className="text-lg font-black font-mono text-amber-300 mt-0.5">
-              #{config.last_synced_no.toLocaleString("id-ID")}
-            </div>
-            <div className="text-[11px] text-slate-400">
-              Baris lama ≤ batas ini otomatis dilewati
-            </div>
-          </div>
-
-          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
-            <div className="text-[10px] font-mono uppercase text-slate-400">
               SPK Unik di TUG 5 Saat Ini
             </div>
             <div className="text-lg font-black font-mono text-sky-300 mt-0.5">
               {existingTug5SpkSet.size.toLocaleString("id-ID")} SPK
             </div>
-            <div className="text-[11px] text-slate-400">
-              Basis filter anti duplikasi aktif
-            </div>
+            <div className="text-[11px] text-slate-400">Otomatis terkunci anti duplikat</div>
           </div>
 
           <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
             <div className="text-[10px] font-mono uppercase text-slate-400">
-              Menunggu Review Masuk
+              Patokan Nomor Terakhir (after_no)
+            </div>
+            <div className="text-lg font-black font-mono text-amber-300 mt-0.5">
+              #{config.last_synced_no.toLocaleString("id-ID")}
+            </div>
+            <div className="text-[11px] text-slate-400">Acuan sync bertahap data baru</div>
+          </div>
+
+          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
+            <div className="text-[10px] font-mono uppercase text-slate-400">
+              Pratinjau SPK Dipilih
             </div>
             <div className="text-lg font-black font-mono text-emerald-300 mt-0.5">
-              {pendingInboxCount} Batch
+              {previewCounts.selectedSpksCount} SPK ({previewCounts.selectedItemsCount} Item)
             </div>
             <div className="text-[11px] text-slate-400">
-              Mode:{" "}
-              {config.auto_sync_to_tug5 ? "Auto-Sync Langsung" : "Review Kotak Masuk"}
+              Dari {previewCounts.newSpks} SPK baru hasil tarikan
             </div>
           </div>
 
           <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
             <div className="text-[10px] font-mono uppercase text-slate-400">
-              Total Log Tembakan API
+              Log Aktivitas API
             </div>
             <div className="text-lg font-black font-mono text-indigo-300 mt-0.5">
-              {logs.length} Aktivitas
+              {logs.length} Catatan
             </div>
-            <div className="text-[11px] text-slate-400">
-              Tercatat otomatis di audit Supabase
-            </div>
+            <div className="text-[11px] text-slate-400">Tersimpan di audit Supabase</div>
           </div>
         </div>
       </div>
+
+      {/* Vercel Env Setup Banner if DET_SPK_API_KEY not yet set */}
+      {envStatus.checked && !envStatus.configured && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 text-amber-950 space-y-2 shadow-xs">
+          <div className="flex items-start gap-2.5">
+            <Lock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1.5 text-xs">
+              <div className="font-black text-sm text-amber-900">
+                1 Langkah Keamanan di Vercel Sebelum Tarik Data Langsung:
+              </div>
+              <p className="leading-relaxed">
+                Sesuai arahan keamanan, API Key <strong>tidak disimpan di kode frontend atau GitHub</strong>.
+                Pasang sekali saja di <strong>Vercel Dashboard → Project Settings → Environment Variables</strong>, lalu klik <strong>Redeploy</strong>:
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="inline-flex items-center gap-2 bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 font-mono text-[11px]">
+                  <span className="font-black text-amber-900">DET_SPK_API_KEY</span>
+                  <span className="text-slate-400">=</span>
+                  <span className="text-slate-600">API Key dari WhatsApp teman Anda</span>
+                  <button
+                    type="button"
+                    onClick={() => copyText("env-key", "DET_SPK_API_KEY")}
+                    className="ml-1 px-1.5 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold cursor-pointer flex items-center gap-1"
+                  >
+                    {copiedId === "env-key" ? (
+                      <Check className="w-3 h-3 text-emerald-700" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>Salin Nama</span>
+                  </button>
+                </div>
+                <div className="inline-flex items-center gap-2 bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 font-mono text-[11px]">
+                  <span className="font-black text-amber-900">DET_SPK_API_URL</span>
+                  <span className="text-slate-400">(opsional, default sudah ke det_spk.php)</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Status Toast Banner */}
       {statusBanner && (
@@ -858,17 +1094,17 @@ export default function ApiBridgeAdminView({
         </div>
       )}
 
-      {/* Navigation Tabs */}
+      {/* Sub Navigation Tabs */}
       <div className="flex flex-wrap gap-2 bg-white p-1.5 rounded-xl border border-slate-200 shadow-xs">
         {(
           [
-            { id: "config", label: "Konfigurasi & Endpoint", icon: Settings },
+            { id: "pull", label: "Tarik & Pilah SMS (Utama)", icon: SlidersHorizontal },
             {
               id: "inbox",
-              label: `Kotak Masuk TUG 5${pendingInboxCount > 0 ? ` (${pendingInboxCount})` : ""}`,
+              label: `Kotak Masuk Webhook${pendingInboxCount > 0 ? ` (${pendingInboxCount})` : ""}`,
               icon: Inbox
             },
-            { id: "simulator", label: "Simulator & Format det_spk", icon: FlaskConical },
+            { id: "config", label: "Pengaturan & Referensi Kapal", icon: Settings },
             { id: "logs", label: "Riwayat Log API", icon: History }
           ] as const
         ).map((tab) => {
@@ -893,346 +1129,496 @@ export default function ApiBridgeAdminView({
       </div>
 
       {/* ===================================================================== */}
-      {/* TAB 1: KONFIGURASI, WEBHOOK ENDPOINT & PULL API                       */}
+      {/* TAB 1 (PRIMARY): TARIK PRATINJAU & PILAH SELEKTIF KE TUG 5            */}
       {/* ===================================================================== */}
-      {activeSubTab === "config" && (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-          {/* Left: Bridge Config Form */}
-          <form
-            onSubmit={handleSaveConfig}
-            className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+      {activeSubTab === "pull" && (
+        <div className="space-y-5">
+          {/* STEP 1: Filter Tarik Pratinjau */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                  <Lock className="w-4 h-4 text-indigo-600" />
-                  <span>Pengaturan Jembatan &amp; Keamanan</span>
+                  <Filter className="w-4 h-4 text-indigo-600" />
+                  <span>Langkah 1: Pilih Filter Tarik Pratinjau dari API det_spk.php</span>
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Kontrol aktif/nonaktif endpoint, kunci API rahasia, dan batas nomor urut.
+                  Data yang ditarik hanya muncul di pratinjau bawah dan <strong>belum masuk TUG 5</strong> sampai Anda pilah dan setujui.
                 </p>
+              </div>
+
+              <div className="inline-flex bg-slate-100 p-1 rounded-xl text-xs font-bold self-start">
+                <button
+                  type="button"
+                  onClick={() => setPullMode("FILTER")}
+                  className={`px-3 py-1.5 rounded-lg cursor-pointer transition-all ${
+                    pullMode === "FILTER"
+                      ? "bg-white text-indigo-700 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Filter Tanggal / Kapal / SPK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPullMode("AFTER_NO")}
+                  className={`px-3 py-1.5 rounded-lg cursor-pointer transition-all ${
+                    pullMode === "AFTER_NO"
+                      ? "bg-white text-indigo-700 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Data Baru Sejak after_no
+                </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
-                <div>
-                  <span className="text-xs font-bold text-slate-800 block">
-                    Aktifkan Jembatan API
-                  </span>
-                  <span className="text-[11px] text-slate-500">
-                    Terima tembakan HTTP POST
-                  </span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.is_enabled}
-                  onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, is_enabled: e.target.checked }))
-                  }
-                  className="w-4 h-4 accent-indigo-600"
-                />
-              </label>
-
-              <label className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer">
-                <div>
-                  <span className="text-xs font-bold text-slate-800 block">
-                    Auto-Sync ke TUG 5
-                  </span>
-                  <span className="text-[11px] text-slate-500">
-                    {config.auto_sync_to_tug5
-                      ? "Langsung simpan SPK baru"
-                      : "Tampung di Kotak Masuk dulu"}
-                  </span>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={config.auto_sync_to_tug5}
-                  onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, auto_sync_to_tug5: e.target.checked }))
-                  }
-                  className="w-4 h-4 accent-emerald-600"
-                />
-              </label>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700">
-                API Key Rahasia (Header: X-API-KEY)
-              </label>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
+            {pullMode === "FILTER" ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600">
+                    Tanggal SPK Mulai
+                  </label>
                   <input
-                    type={showKey ? "text" : "password"}
-                    value={config.api_key}
-                    onChange={(e) =>
-                      setConfig((prev) => ({ ...prev, api_key: e.target.value }))
-                    }
-                    className="w-full pl-3 pr-10 py-2 rounded-lg border border-slate-300 text-xs font-mono bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    type="date"
+                    value={filterSpkDateFrom}
+                    onChange={(e) => setFilterSpkDateFrom(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowKey((s) => !s)}
-                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
-                    title="Lihat / Sembunyikan API Key"
-                  >
-                    {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => copyText("api-key", config.api_key)}
-                  className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
-                >
-                  {copiedId === "api-key" ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  <span>Salin</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConfig((prev) => ({ ...prev, api_key: generateRandomApiKey() }))
-                  }
-                  className="px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-800 flex items-center gap-1 cursor-pointer"
-                >
-                  <Key className="w-3.5 h-3.5" />
-                  <span>Acak</span>
-                </button>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600">
+                    Tanggal SPK Akhir
+                  </label>
+                  <input
+                    type="date"
+                    value={filterSpkDateTo}
+                    onChange={(e) => setFilterSpkDateTo(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600">
+                    Kapal (Nama / ID)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="misal: Martha atau 16"
+                    value={filterKapal}
+                    onChange={(e) => setFilterKapal(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600">
+                    Nomor SPK (Parsial)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="misal: P40 atau 0048.SPBJ"
+                    value={filterNoSpk}
+                    onChange={(e) => setFilterNoSpk(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-slate-600">
+                    Cari Barang / Part No
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="misal: BEARING / FILTER"
+                    value={filterQuery}
+                    onChange={(e) => setFilterQuery(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
               </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">
-                  Nama Website Sumber
-                </label>
-                <input
-                  type="text"
-                  value={config.target_system_name}
-                  onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, target_system_name: e.target.value }))
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-700">
+                    Ambil Semua Baris Baru Setelah Nomor Urut (after_no)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={filterAfterNo}
+                    onChange={(e) => setFilterAfterNo(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
+                  Otomatis menarik urut dari lama ke baru (<code className="font-mono">sort=no_asc</code>) hingga 3.000 baris penuh tanpa memotong SPK di batas halaman.
+                </p>
               </div>
+            )}
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-700">
-                  Patokan Nomor Baris Terakhir (last_synced_no)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={config.last_synced_no}
-                  onChange={(e) =>
-                    setConfig((prev) => ({
-                      ...prev,
-                      last_synced_no: Math.max(0, Number(e.target.value) || 0)
-                    }))
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-bold text-slate-700">
-                Gudang Default Dokumen TUG 5 Masuk
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                {pullMode === "FILTER" && (
+                  <>
+                    <input
+                      type="checkbox"
+                      checked={filterReceivedOnly}
+                      onChange={(e) => setFilterReceivedOnly(e.target.checked)}
+                      className="w-4 h-4 accent-indigo-600"
+                    />
+                    <span>Hanya item yang sudah ada tanggal terima (received_only=1)</span>
+                  </>
+                )}
               </label>
-              <input
-                type="text"
-                value={config.default_warehouse}
-                onChange={(e) =>
-                  setConfig((prev) => ({ ...prev, default_warehouse: e.target.value }))
-                }
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
 
-            <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-slate-500">
-                Terakhir diperbarui: {new Date(config.updated_at).toLocaleString("id-ID")}
-              </span>
-              <button
-                type="submit"
-                disabled={savingConfig}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{savingConfig ? "Menyimpan..." : "Simpan Konfigurasi"}</span>
-              </button>
-            </div>
-          </form>
-
-          {/* Right: Webhook Instructions & Pull API */}
-          <div className="space-y-5">
-            {/* Inbound Webhook Info */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3.5">
-              <div>
-                <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                  <Send className="w-4 h-4 text-sky-600" />
-                  <span>Endpoint Penerima (Diberikan ke Website Sebelah)</span>
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Website sebelah cukup menembak HTTP POST JSON ke URL ini, atau cek nomor
-                  terakhir lewat HTTP GET.
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center gap-2 bg-slate-900 text-slate-100 rounded-xl px-3 py-2.5 text-xs font-mono">
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-black text-[10px]">
-                    POST / GET
-                  </span>
-                  <span className="truncate flex-1">{webhookUrl}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {pullMode === "FILTER" && (
                   <button
                     type="button"
-                    onClick={() => copyText("webhook-url", webhookUrl)}
-                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] flex items-center gap-1 cursor-pointer"
+                    onClick={() => {
+                      setFilterSpkDateFrom("");
+                      setFilterSpkDateTo("");
+                      setFilterKapal("");
+                      setFilterNoSpk("");
+                      setFilterQuery("");
+                      setFilterReceivedOnly(false);
+                    }}
+                    className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-600 cursor-pointer"
                   >
-                    {copiedId === "webhook-url" ? (
-                      <Check className="w-3 h-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="w-3 h-3" />
-                    )}
-                    <span>Salin</span>
+                    Bersihkan Filter
                   </button>
-                </div>
-
-                <div className="relative">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-[11px] font-bold text-slate-600">
-                      Contoh Perintah Tembak (cURL) untuk Programmer Website Sebelah:
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => copyText("curl-cmd", sampleCurlSnippet)}
-                      className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer"
-                    >
-                      {copiedId === "curl-cmd" ? (
-                        <Check className="w-3 h-3 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3 h-3" />
-                      )}
-                      <span>Salin Contoh cURL</span>
-                    </button>
-                  </div>
-                  <pre className="bg-slate-950 text-sky-200 rounded-xl p-3 text-[11px] font-mono overflow-x-auto max-h-48">
-                    {sampleCurlSnippet}
-                  </pre>
-                </div>
-              </div>
-            </div>
-
-            {/* Optional Pull API Card */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
-              <div>
-                <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                  <Download className="w-4 h-4 text-emerald-600" />
-                  <span>Mode Tarik Data (Opsional Jika Website Sebelah Sediakan GET API)</span>
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Diteruskan lewat proxy serverless Vercel agar aman dari blokir CORS. Anda
-                  bisa sisipkan{" "}
-                  <code className="px-1 bg-slate-100 rounded font-mono">{"{last_no}"}</code>{" "}
-                  di URL.
-                </p>
-              </div>
-
-              <input
-                type="url"
-                placeholder="https://api-website-sebelah.com/det-spk?after_no={last_no}"
-                value={config.pull_endpoint_url}
-                onChange={(e) =>
-                  setConfig((prev) => ({ ...prev, pull_endpoint_url: e.target.value }))
-                }
-                className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <select
-                  value={config.pull_auth_type}
-                  onChange={(e) =>
-                    setConfig((prev) => ({
-                      ...prev,
-                      pull_auth_type: e.target.value as ApiBridgeConfig["pull_auth_type"]
-                    }))
-                  }
-                  className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs font-bold bg-white"
-                >
-                  <option value="NONE">Tanpa Auth</option>
-                  <option value="API_KEY">Header API Key</option>
-                  <option value="BEARER">Bearer Token</option>
-                  <option value="BASIC">Basic Auth</option>
-                </select>
-                <input
-                  type="text"
-                  placeholder="Nama Header (X-API-KEY)"
-                  value={config.pull_auth_header}
-                  disabled={config.pull_auth_type !== "API_KEY"}
-                  onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, pull_auth_header: e.target.value }))
-                  }
-                  className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs font-mono disabled:bg-slate-100"
-                />
-                <input
-                  type="password"
-                  placeholder="Nilai Token / Key"
-                  value={config.pull_auth_value}
-                  disabled={config.pull_auth_type === "NONE"}
-                  onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, pull_auth_value: e.target.value }))
-                  }
-                  className="px-2.5 py-2 rounded-lg border border-slate-300 text-xs font-mono disabled:bg-slate-100"
-                />
-              </div>
-
-              {pullTestResult && (
-                <div className="text-xs font-mono px-3 py-2 rounded-lg bg-slate-100 text-slate-700 border border-slate-200">
-                  {pullTestResult}
-                </div>
-              )}
-
-              <div className="flex flex-wrap gap-2">
+                )}
                 <button
                   type="button"
-                  disabled={pullBusy}
-                  onClick={() => handlePullExternalApi(false)}
-                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                  disabled={pullLoading}
+                  onClick={handlePullPreview}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs transition-colors"
                 >
-                  {pullBusy ? "Menghubungi..." : "Uji Koneksi"}
-                </button>
-                <button
-                  type="button"
-                  disabled={pullBusy}
-                  onClick={() => handlePullExternalApi(true)}
-                  className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Tarik Data ke Kotak Masuk</span>
+                  <Download className={`w-4 h-4 ${pullLoading ? "animate-bounce" : ""}`} />
+                  <span>
+                    {pullLoading
+                      ? "Menarik Pratinjau dari Server SMS..."
+                      : "Ambil & Tampilkan Pratinjau"}
+                  </span>
                 </button>
               </div>
             </div>
           </div>
+
+          {/* STEP 2 & 3: Selective Curation Preview */}
+          {pullSummary && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+              {/* Preview Toolbar */}
+              <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-emerald-600" />
+                      <span>
+                        Langkah 2 &amp; 3: Pilah SPK &amp; Item Barang (Default Kosong, Pilih Manual)
+                      </span>
+                    </h2>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Ditarik {pullSummary.totalRows.toLocaleString("id-ID")} baris ({pullSummary.pagesFetched} halaman, {pullSummary.elapsedMs} ms) |{" "}
+                      <strong className="text-emerald-700">{previewCounts.newSpks} SPK Baru</strong> |{" "}
+                      <strong className="text-slate-600">{previewCounts.dupSpks} Duplikat Terkunci</strong>
+                      {pullSummary.hasMore && (
+                        <span className="ml-2 text-amber-700 font-bold">
+                          (Masih ada halaman lanjutan — persempit rentang tanggal atau naikkan after_no ke {pullSummary.lastNo})
+                        </span>
+                      )}
+                    </p>
+                  </div>
+
+                  {/* Filter pills inside preview */}
+                  <div className="flex flex-wrap items-center gap-1.5 bg-slate-200/70 p-1 rounded-xl text-xs font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFilterTab("NEW")}
+                      className={`px-3 py-1 rounded-lg cursor-pointer ${
+                        previewFilterTab === "NEW"
+                          ? "bg-emerald-600 text-white shadow-xs"
+                          : "text-slate-700 hover:bg-white/70"
+                      }`}
+                    >
+                      SPK Baru Saja ({previewCounts.newSpks})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFilterTab("ALL")}
+                      className={`px-3 py-1 rounded-lg cursor-pointer ${
+                        previewFilterTab === "ALL"
+                          ? "bg-slate-900 text-white shadow-xs"
+                          : "text-slate-700 hover:bg-white/70"
+                      }`}
+                    >
+                      Semua ({annotatedPreviewSpks.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFilterTab("DUP")}
+                      className={`px-3 py-1 rounded-lg cursor-pointer ${
+                        previewFilterTab === "DUP"
+                          ? "bg-slate-600 text-white shadow-xs"
+                          : "text-slate-700 hover:bg-white/70"
+                      }`}
+                    >
+                      Duplikat Terkunci ({previewCounts.dupSpks})
+                    </button>
+                  </div>
+                </div>
+
+                {/* Search + Quick Curation Helpers */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="relative flex-1 max-w-md">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      placeholder="Cari nomor SPK, nama kapal, vendor, atau nama barang..."
+                      value={previewSearch}
+                      onChange={(e) => setPreviewSearch(e.target.value)}
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSelectVisibleNewSpks}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer"
+                    >
+                      Pilih Semua yang Tampil
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearPreviewSelection}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer"
+                    >
+                      Kosongkan Pilihan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleUncheckAllServiceItems}
+                      className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[11px] font-bold text-amber-900 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Wrench className="w-3 h-3" />
+                      <span>Lepas Centang Baris Jasa</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* SPK Preview List */}
+              {filteredPreviewSpks.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  {previewFilterTab === "NEW"
+                    ? "Semua SPK dari hasil tarikan ini sudah terdaftar di TUG 5 (tidak ada SPK baru)."
+                    : "Tidak ada SPK yang cocok dengan pencarian Anda."}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
+                  {filteredPreviewSpks.map((spk) => {
+                    const isChecked = !spk.is_duplicate && Boolean(selectedPreviewSpks[spk.spk_number]);
+                    const isExpanded = expandedPreviewSpk === spk.spk_number;
+                    const keptItemCount = spk.items.filter(
+                      (_, idx) => !excludedItemKeys[`${spk.spk_number}::${idx}`]
+                    ).length;
+
+                    return (
+                      <div
+                        key={spk.spk_number}
+                        className={`p-3.5 transition-colors ${
+                          spk.is_duplicate
+                            ? "bg-slate-50/70 opacity-75"
+                            : isChecked
+                            ? "bg-emerald-50/50"
+                            : "hover:bg-slate-50"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 flex-1 min-w-[260px]">
+                            <input
+                              type="checkbox"
+                              disabled={spk.is_duplicate}
+                              checked={isChecked}
+                              onChange={(e) =>
+                                setSelectedPreviewSpks((prev) => ({
+                                  ...prev,
+                                  [spk.spk_number]: e.target.checked
+                                }))
+                              }
+                              className="w-4 h-4 mt-0.5 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
+                            />
+                            <div className="space-y-0.5 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-black font-mono text-slate-900">
+                                  {spk.spk_number}
+                                </span>
+                                <span className="text-xs font-bold text-blue-700">
+                                  {spk.vessel_name}
+                                </span>
+                                <span className="text-[11px] font-mono text-slate-500">
+                                  {spk.request_date}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-mono font-bold">
+                                  {keptItemCount}/{spk.item_count} item
+                                </span>
+                                {spk.service_item_count > 0 && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-mono font-bold">
+                                    {spk.service_item_count} baris jasa
+                                  </span>
+                                )}
+                              </div>
+                              {(spk.title_spk || spk.vendor_name) && (
+                                <div className="text-[11px] text-slate-500">
+                                  {spk.title_spk && <span>{spk.title_spk}</span>}
+                                  {spk.title_spk && spk.vendor_name && <span> | </span>}
+                                  {spk.vendor_name && (
+                                    <span className="font-semibold text-slate-600">
+                                      Vendor: {spk.vendor_name}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            {spk.is_duplicate ? (
+                              <span className="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-mono font-bold">
+                                SUDAH ADA DI TUG 5 (TERKUNCI)
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-mono font-bold">
+                                SPK BARU
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedPreviewSpk(isExpanded ? null : spk.spk_number)
+                              }
+                              className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-600 flex items-center gap-1 cursor-pointer"
+                            >
+                              <span>Pilah Item</span>
+                              {isExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Per-item curation table inside SPK */}
+                        {isExpanded && (
+                          <div className="mt-3 ml-7 overflow-x-auto rounded-xl border border-slate-200">
+                            <table className="w-full text-left text-[11px]">
+                              <thead className="bg-slate-100 text-slate-600 font-mono uppercase">
+                                <tr>
+                                  <th className="px-2.5 py-1.5 w-8 text-center">Ambil</th>
+                                  <th className="px-3 py-1.5">Uraian Barang</th>
+                                  <th className="px-3 py-1.5">Part No</th>
+                                  <th className="px-3 py-1.5 text-right">Qty</th>
+                                  <th className="px-3 py-1.5">Satuan</th>
+                                  <th className="px-3 py-1.5 text-right">Harga Satuan</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 bg-white">
+                                {spk.items.map((it, idx) => {
+                                  const itemKey = `${spk.spk_number}::${idx}`;
+                                  const itemIncluded = !excludedItemKeys[itemKey];
+                                  return (
+                                    <tr
+                                      key={idx}
+                                      className={!itemIncluded ? "bg-slate-50 opacity-50 line-through" : ""}
+                                    >
+                                      <td className="px-2.5 py-1.5 text-center">
+                                        <input
+                                          type="checkbox"
+                                          disabled={spk.is_duplicate}
+                                          checked={itemIncluded}
+                                          onChange={(e) =>
+                                            setExcludedItemKeys((prev) => ({
+                                              ...prev,
+                                              [itemKey]: !e.target.checked
+                                            }))
+                                          }
+                                          className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
+                                        />
+                                      </td>
+                                      <td className="px-3 py-1.5 font-medium text-slate-800">
+                                        <span>{it.spare_part_name}</span>
+                                        {it.is_service_item && (
+                                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-mono text-[9px] font-bold">
+                                            JASA
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-1.5 font-mono text-slate-500">
+                                        {it.part_number}
+                                      </td>
+                                      <td className="px-3 py-1.5 text-right font-mono font-bold">
+                                        {it.requested_qty}
+                                      </td>
+                                      <td className="px-3 py-1.5 font-mono text-slate-600">
+                                        {it.unit}
+                                      </td>
+                                      <td className="px-3 py-1.5 text-right font-mono text-slate-600">
+                                        Rp {(it.unit_price || 0).toLocaleString("id-ID")}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* STEP 4: Action Bar Publish ONLY Selected SPKs to TUG 5 */}
+              <div className="p-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-black font-mono text-emerald-300">
+                    Langkah 4: Terbitkan Hanya Pilihan Anda ke TUG 5
+                  </div>
+                  <div className="text-[11px] text-slate-300">
+                    Terpilih <strong>{previewCounts.selectedSpksCount} SPK</strong> ({previewCounts.selectedItemsCount} item barang) — sistem akan melakukan cek ulang anti duplikat langsung ke Supabase sebelum menyimpan.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={publishingSelected || previewCounts.selectedSpksCount === 0}
+                  onClick={handlePublishSelectedPreviewToTug5}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 text-xs font-black flex items-center gap-2 cursor-pointer transition-colors shadow-sm"
+                >
+                  <Database className="w-4 h-4" />
+                  <span>
+                    {publishingSelected
+                      ? "Mengecek Duplikat & Menyimpan ke TUG 5..."
+                      : `Masukkan ${previewCounts.selectedSpksCount} SPK Terpilih ke TUG 5`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 2: KOTAK MASUK SINKRONISASI TUG 5 (STAGING INBOX)                 */}
+      {/* TAB 2: KOTAK MASUK WEBHOOK (JIKA WEBSITE LAIN MENEMBAK POST)          */}
       {/* ===================================================================== */}
       {activeSubTab === "inbox" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
             <div>
               <h2 className="text-sm font-black text-slate-900">
-                Kotak Masuk Sinkronisasi TUG 5
+                Kotak Masuk Webhook (Jalur POST Opsional)
               </h2>
               <p className="text-xs text-slate-500">
-                SPK yang sudah ada di TUG 5 otomatis ditandai duplikat dan tidak akan
-                menggandakan data lama.
+                Menampung data jika ada sistem eksternal lain yang menembak HTTP POST ke{" "}
+                <code className="font-mono bg-slate-100 px-1 rounded">/api/integrations/det-spk</code>.
               </p>
             </div>
             <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg text-xs font-bold">
@@ -1263,32 +1649,17 @@ export default function ApiBridgeAdminView({
             <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-2">
               <Inbox className="w-10 h-10 text-slate-300 mx-auto" />
               <div className="text-sm font-bold text-slate-700">
-                Belum ada data di Kotak Masuk
+                Belum ada kiriman di Kotak Masuk Webhook
               </div>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Data yang ditembak website sebelah ke endpoint{" "}
-                <code className="font-mono bg-slate-100 px-1 rounded">
-                  /api/integrations/det-spk
-                </code>{" "}
-                akan muncul di sini. Anda juga bisa mencoba langsung lewat tab{" "}
-                <strong>Simulator &amp; Format det_spk</strong>.
+                Untuk menarik data langsung dari API <code className="font-mono">det_spk.php</code>, gunakan tab utama <strong>Tarik &amp; Pilah SMS</strong>.
               </p>
-              <button
-                type="button"
-                onClick={() => setActiveSubTab("simulator")}
-                className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
-              >
-                <FlaskConical className="w-3.5 h-3.5" />
-                <span>Buka Simulator Uji Tembak</span>
-              </button>
             </div>
           ) : (
             filteredInbox.map((batch) => {
               const selMap = selectedSpksByBatch[batch.id] || {};
               const readyCount = batch.spks.filter((spk) => {
-                const liveDup = existingTug5SpkSet.has(
-                  spk.spk_number.trim().toUpperCase()
-                );
+                const liveDup = existingTug5SpkSet.has(spk.spk_number.trim().toUpperCase());
                 return !liveDup && selMap[spk.spk_number];
               }).length;
 
@@ -1298,7 +1669,7 @@ export default function ApiBridgeAdminView({
                   className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden"
                 >
                   <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                    <div className="space-y-0.5">
+                    <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-black font-mono text-slate-900">
                           {batch.source}
@@ -1310,49 +1681,46 @@ export default function ApiBridgeAdminView({
                               : "bg-amber-100 text-amber-800"
                           }`}
                         >
-                          {batch.status === "SYNCED"
-                            ? "Sudah Disinkronkan"
-                            : "Menunggu Review"}
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-mono font-bold">
-                          {batch.mode}
+                          {batch.status === "SYNCED" ? "Sudah Disinkronkan" : "Menunggu Review"}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        Diterima {new Date(batch.received_at).toLocaleString("id-ID")} |{" "}
-                        {batch.total_raw_rows} baris masuk |{" "}
-                        {batch.skipped_by_watermark_rows} baris lama dilewati | Max no #
-                        {batch.max_row_no}
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {new Date(batch.received_at).toLocaleString("id-ID")} |{" "}
+                        {batch.total_raw_rows} baris | Max no #{batch.max_row_no}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      {batch.status === "PENDING_REVIEW" && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleDismissBatch(batch)}
-                            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:text-rose-700 text-xs font-bold text-slate-600 flex items-center gap-1 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Abaikan</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={syncingBatchId === batch.id || readyCount === 0}
-                            onClick={() => handleSyncBatchToTug5(batch)}
-                            className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Database className="w-3.5 h-3.5" />
-                            <span>
-                              {syncingBatchId === batch.id
-                                ? "Menyinkronkan..."
-                                : `Sinkronkan ${readyCount} SPK Baru ke TUG 5`}
-                            </span>
-                          </button>
-                        </>
-                      )}
-                    </div>
+                    {batch.status === "PENDING_REVIEW" && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await persistInboxBatch(
+                              { ...batch, status: "DISMISSED" },
+                              "BATCH_DISMISSED"
+                            );
+                            showToast("info", "Batch webhook diabaikan.");
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-rose-50 hover:text-rose-700 text-xs font-bold text-slate-600 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Abaikan</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={syncingBatchId === batch.id || readyCount === 0}
+                          onClick={() => handleSyncInboxBatchToTug5(batch)}
+                          className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Database className="w-3.5 h-3.5" />
+                          <span>
+                            {syncingBatchId === batch.id
+                              ? "Menyimpan..."
+                              : `Sinkronkan ${readyCount} SPK Terpilih`}
+                          </span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="divide-y divide-slate-100">
@@ -1361,11 +1729,10 @@ export default function ApiBridgeAdminView({
                         spk.spk_number.trim().toUpperCase()
                       );
                       const rowKey = `${batch.id}::${spk.spk_number}`;
-                      const isExpanded = expandedSpkKey === rowKey;
-
+                      const isExpanded = expandedInboxSpkKey === rowKey;
                       return (
-                        <div key={rowKey} className="p-3.5 hover:bg-slate-50/70">
-                          <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div key={rowKey} className="p-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-3">
                               <input
                                 type="checkbox"
@@ -1382,41 +1749,35 @@ export default function ApiBridgeAdminView({
                                 }
                                 className="w-4 h-4 accent-emerald-600"
                               />
-                              <div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-xs font-black font-mono text-slate-900">
-                                    {spk.spk_number}
-                                  </span>
-                                  <span className="text-xs font-semibold text-blue-700">
-                                    {spk.vessel_name}
-                                  </span>
-                                  <span className="text-[11px] font-mono text-slate-500">
-                                    {spk.request_date}
-                                  </span>
-                                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-mono font-bold">
-                                    {spk.item_count} item
-                                  </span>
-                                </div>
-                              </div>
+                              <span className="text-xs font-black font-mono text-slate-900">
+                                {spk.spk_number}
+                              </span>
+                              <span className="text-xs font-semibold text-blue-700">
+                                {spk.vessel_name}
+                              </span>
+                              <span className="text-[11px] font-mono text-slate-500">
+                                {spk.request_date}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-mono font-bold">
+                                {spk.item_count} item
+                              </span>
                             </div>
-
                             <div className="flex items-center gap-2">
-                              {liveDup ? (
-                                <span className="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-mono font-bold">
-                                  SUDAH ADA DI TUG 5 (DILEWATI)
-                                </span>
-                              ) : (
-                                <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-mono font-bold">
-                                  SPK BARU SIAP SINKRON
-                                </span>
-                              )}
-
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                                  liveDup
+                                    ? "bg-slate-200 text-slate-700"
+                                    : "bg-emerald-100 text-emerald-800"
+                                }`}
+                              >
+                                {liveDup ? "SUDAH ADA DI TUG 5" : "SPK BARU"}
+                              </span>
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setExpandedSpkKey(isExpanded ? null : rowKey)
+                                  setExpandedInboxSpkKey(isExpanded ? null : rowKey)
                                 }
-                                className="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500 cursor-pointer"
+                                className="p-1 rounded hover:bg-slate-100 text-slate-500 cursor-pointer"
                               >
                                 {isExpanded ? (
                                   <ChevronUp className="w-4 h-4" />
@@ -1428,39 +1789,12 @@ export default function ApiBridgeAdminView({
                           </div>
 
                           {isExpanded && (
-                            <div className="mt-3 ml-7 overflow-x-auto rounded-lg border border-slate-200">
-                              <table className="w-full text-left text-[11px]">
-                                <thead className="bg-slate-100 text-slate-600 font-mono uppercase">
-                                  <tr>
-                                    <th className="px-3 py-1.5">Uraian Barang</th>
-                                    <th className="px-3 py-1.5">Part No</th>
-                                    <th className="px-3 py-1.5 text-right">Qty</th>
-                                    <th className="px-3 py-1.5">Satuan</th>
-                                    <th className="px-3 py-1.5 text-right">Harga Satuan</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-100 bg-white">
-                                  {spk.items.map((it, idx) => (
-                                    <tr key={idx}>
-                                      <td className="px-3 py-1.5 font-medium text-slate-800">
-                                        {it.spare_part_name}
-                                      </td>
-                                      <td className="px-3 py-1.5 font-mono text-slate-500">
-                                        {it.part_number}
-                                      </td>
-                                      <td className="px-3 py-1.5 text-right font-mono font-bold">
-                                        {it.requested_qty}
-                                      </td>
-                                      <td className="px-3 py-1.5 font-mono text-slate-600">
-                                        {it.unit}
-                                      </td>
-                                      <td className="px-3 py-1.5 text-right font-mono text-slate-600">
-                                        Rp {(it.unit_price || 0).toLocaleString("id-ID")}
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
+                            <div className="mt-2 ml-7 text-[11px] text-slate-600 space-y-1">
+                              {spk.items.map((it, idx) => (
+                                <div key={idx}>
+                                  {idx + 1}. {it.spare_part_name} ({it.requested_qty} {it.unit})
+                                </div>
+                              ))}
                             </div>
                           )}
                         </div>
@@ -1475,132 +1809,152 @@ export default function ApiBridgeAdminView({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 3: SIMULATOR UJI TEMBAK & PANDUAN KOLOM DET_SPK                   */}
+      {/* TAB 3: PENGATURAN WATERMARK, WEBHOOK & REFERENSI KODE KAPAL           */}
       {/* ===================================================================== */}
-      {activeSubTab === "simulator" && (
+      {activeSubTab === "config" && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-black text-slate-900">
-                  Simulator Tembak Data det_spk
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Uji filter anti-duplikasi dan pemetaan kapal langsung dengan payload
-                  contoh (termasuk contoh SPK duplikat P40040).
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setSimJsonText(
-                    JSON.stringify(buildSamplePayload(config.last_synced_no), null, 2)
-                  )
-                }
-                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer shrink-0"
-              >
-                Reset Contoh
-              </button>
-            </div>
-
-            <textarea
-              rows={16}
-              value={simJsonText}
-              onChange={(e) => setSimJsonText(e.target.value)}
-              className="w-full p-3 rounded-xl bg-slate-950 text-emerald-300 font-mono text-[11.5px] border border-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={simBusy}
-                onClick={() => handleRunSimulator(false)}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Inbox className="w-3.5 h-3.5" />
-                <span>{simBusy ? "Memproses..." : "Uji Masuk ke Kotak Masuk"}</span>
-              </button>
-              <button
-                type="button"
-                disabled={simBusy}
-                onClick={() => handleRunSimulator(true)}
-                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-sky-300 border border-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Uji Tembak Webhook Live Vercel</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-4">
-            {/* Field Mapping Spec */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
-              <h2 className="text-sm font-black text-slate-900">
-                Standar Kolom API (Sama Persis dengan det_spk)
+          <form
+            onSubmit={handleSaveConfig}
+            className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4"
+          >
+            <div>
+              <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                <Lock className="w-4 h-4 text-indigo-600" />
+                <span>Pengaturan Jembatan &amp; Patokan Nomor Urut</span>
               </h2>
-              <div className="overflow-x-auto rounded-xl border border-slate-200">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-100 text-slate-600 font-mono text-[10px] uppercase">
-                    <tr>
-                      <th className="px-3 py-2">Kolom det_spk</th>
-                      <th className="px-3 py-2">Status</th>
-                      <th className="px-3 py-2">Masuk ke TUG 5</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-[11.5px]">
-                    {[
-                      ["no", "Wajib", "Patokan urut terakhir (hindari kirim ulang lama)"],
-                      ["no_spk", "Wajib", "work_order_ref + kunci anti duplikasi"],
-                      ["kapal / nama_kapal", "Wajib", "vessel_name (otomatis peta kode 0-44)"],
-                      ["uraian_spk", "Wajib", "items[].spare_part_name"],
-                      ["part_no", "Opsional", "items[].part_number (kosong jadi '-')"],
-                      ["jumlah", "Wajib", "items[].requested_qty"],
-                      ["satuan", "Wajib", "items[].unit (pcs, set, ltr, lot)"],
-                      ["harga_satuan", "Opsional", "items[].unit_price"],
-                      ["received / sts_date", "Opsional", "request_date (YYYY-MM-DD)"]
-                    ].map(([col, req, dest]) => (
-                      <tr key={col}>
-                        <td className="px-3 py-1.5 font-mono font-bold text-slate-900">
-                          {col}
-                        </td>
-                        <td className="px-3 py-1.5">
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                              req === "Wajib"
-                                ? "bg-rose-100 text-rose-700"
-                                : "bg-slate-100 text-slate-600"
-                            }`}
-                          >
-                            {req}
-                          </span>
-                        </td>
-                        <td className="px-3 py-1.5 text-slate-600 flex items-center gap-1">
-                          <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
-                          <span>{dest}</span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <p className="text-xs text-slate-500">
+                Atur gudang default TUG 5, patokan after_no, dan kunci webhook penerima.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700">
+                  Patokan Nomor Urut Terakhir (last_synced_no)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={config.last_synced_no}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      last_synced_no: Math.max(0, Number(e.target.value) || 0)
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-bold text-slate-700">
+                  Gudang Default TUG 5
+                </label>
+                <input
+                  type="text"
+                  value={config.default_warehouse}
+                  onChange={(e) =>
+                    setConfig((prev) => ({ ...prev, default_warehouse: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs"
+                />
               </div>
             </div>
 
-            {/* Compact Vessel Code Reference */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-2.5">
-              <h3 className="text-xs font-black uppercase tracking-wider text-slate-700">
-                Referensi Pemetaan Otomatis Kode Kapal (clean_daftarkapal)
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-48 overflow-y-auto pr-1 text-[11px]">
-                {Object.entries(KAPAL_CODE_MAP).map(([code, name]) => (
-                  <div
-                    key={code}
-                    className="px-2 py-1 rounded bg-slate-50 border border-slate-200 flex items-center gap-1.5"
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700">
+                API Key Webhook Penerima WMS (Header: X-API-KEY)
+              </label>
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <input
+                    type={showKey ? "text" : "password"}
+                    value={config.api_key}
+                    onChange={(e) =>
+                      setConfig((prev) => ({ ...prev, api_key: e.target.value }))
+                    }
+                    className="w-full pl-3 pr-10 py-2 rounded-lg border border-slate-300 text-xs font-mono bg-slate-50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKey((s) => !s)}
+                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700 cursor-pointer"
                   >
-                    <span className="font-mono font-black text-indigo-700 w-5">{code}</span>
-                    <span className="truncate text-slate-700">{name}</span>
-                  </div>
-                ))}
+                    {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyText("wh-key", config.api_key)}
+                  className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
+                >
+                  {copiedId === "wh-key" ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>Salin</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfig((prev) => ({ ...prev, api_key: generateRandomApiKey() }))
+                  }
+                  className="px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-800 flex items-center gap-1 cursor-pointer"
+                >
+                  <Key className="w-3.5 h-3.5" />
+                  <span>Acak</span>
+                </button>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-slate-50">
+              <div>
+                <span className="text-xs font-bold text-slate-800 block">
+                  Endpoint Webhook Penerima WMS
+                </span>
+                <span className="text-[11px] font-mono text-slate-500">{webhookUrl}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText("wh-url", webhookUrl)}
+                className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-700 cursor-pointer flex items-center gap-1"
+              >
+                <Send className="w-3 h-3 text-sky-600" />
+                <span>{copiedId === "wh-url" ? "Tersalin" : "Salin URL"}</span>
+              </button>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 flex justify-end">
+              <button
+                type="submit"
+                disabled={savingConfig}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-2 cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{savingConfig ? "Menyimpan..." : "Simpan Pengaturan"}</span>
+              </button>
+            </div>
+          </form>
+
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
+            <div>
+              <h2 className="text-sm font-black text-slate-900">
+                Pemetaan Otomatis Field det_spk.php &amp; Kode Kapal
+              </h2>
+              <p className="text-xs text-slate-500">
+                Prioritas nama kapal membaca <code className="font-mono">kapal_name</code> dari API, dengan cadangan tabel kode 0 sampai 44 di bawah. Tanggal TUG 5 membaca <code className="font-mono">spk.date_spk</code> terlebih dahulu.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-64 overflow-y-auto pr-1 text-[11px]">
+              {Object.entries(KAPAL_CODE_MAP).map(([code, name]) => (
+                <div
+                  key={code}
+                  className="px-2 py-1 rounded bg-slate-50 border border-slate-200 flex items-center gap-1.5"
+                >
+                  <span className="font-mono font-black text-indigo-700 w-5">{code}</span>
+                  <span className="truncate text-slate-700">{name}</span>
+                </div>
+              ))}
             </div>
           </div>
         </div>
@@ -1611,20 +1965,17 @@ export default function ApiBridgeAdminView({
       {/* ===================================================================== */}
       {activeSubTab === "logs" && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="p-4 border-b border-slate-200 flex items-center justify-between">
-            <div>
-              <h2 className="text-sm font-black text-slate-900">
-                Riwayat Log Tembakan &amp; Sinkronisasi API
-              </h2>
-              <p className="text-xs text-slate-500">
-                Menampilkan 50 aktivitas terakhir yang tercatat di Supabase.
-              </p>
-            </div>
+          <div className="p-4 border-b border-slate-200">
+            <h2 className="text-sm font-black text-slate-900">
+              Riwayat Log Pratinjau &amp; Sinkronisasi TUG 5
+            </h2>
+            <p className="text-xs text-slate-500">
+              Menampilkan 50 catatan aktivitas terbaru yang tersimpan di Supabase.
+            </p>
           </div>
-
           {logs.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
-              Belum ada aktivitas log API Bridge.
+              Belum ada catatan aktivitas API Bridge.
             </div>
           ) : (
             <div className="overflow-x-auto">

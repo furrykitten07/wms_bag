@@ -5,12 +5,22 @@
 
 import { MaterialRequest, MaterialRequestItem } from "../types.js";
 
+export interface DetSpkParentInfo {
+  uid?: string;
+  title_spk?: string;
+  vendor_name?: string;
+  date_spk?: string;
+  del_time?: string;
+  [key: string]: unknown;
+}
+
 export interface DetSpkRawRow {
   no?: string | number;
   no_spk?: string;
   spk_number?: string;
   work_order_ref?: string;
   kapal?: string | number;
+  kapal_name?: string;
   nama_kapal?: string;
   vessel_name?: string;
   uraian_spk?: string;
@@ -25,14 +35,18 @@ export interface DetSpkRawRow {
   unit?: string;
   harga_satuan?: string | number;
   unit_price?: string | number;
+  subtotal?: string | number;
   received?: string;
   os_date?: string;
   sta_date?: string;
   sts_date?: string;
   request_date?: string;
   tanggal?: string;
+  jasa?: string | number | boolean;
+  status?: string;
   remarks?: string;
   notes?: string;
+  spk?: DetSpkParentInfo | null;
 }
 
 export interface ApiBridgeConfig {
@@ -50,16 +64,24 @@ export interface ApiBridgeConfig {
   updated_at: string;
 }
 
+export interface StagedSpkItemPreview extends MaterialRequestItem {
+  row_no?: number;
+  is_service_item?: boolean;
+}
+
 export interface StagedSpkPreview {
   spk_number: string;
   vessel_name: string;
   request_date: string;
+  title_spk?: string;
+  vendor_name?: string;
   max_row_no: number;
   min_row_no: number;
   item_count: number;
+  service_item_count: number;
   is_duplicate: boolean;
   duplicate_reason?: string;
-  items: MaterialRequestItem[];
+  items: StagedSpkItemPreview[];
 }
 
 export interface ApiBridgeInboxBatch {
@@ -145,10 +167,10 @@ export const DEFAULT_API_BRIDGE_CONFIG: ApiBridgeConfig = {
   api_key: "BAG-WMS-BRIDGE-2026-K9X4M2P8",
   auto_sync_to_tug5: false,
   last_synced_no: 44469,
-  target_system_name: "Ship Management System (SMS)",
-  pull_endpoint_url: "",
+  target_system_name: "SMS Logistik (sertifikasibag.com)",
+  pull_endpoint_url: "https://sertifikasibag.com/logistik_home/api/det_spk.php",
   pull_auth_type: "API_KEY",
-  pull_auth_header: "X-API-KEY",
+  pull_auth_header: "X-API-Key",
   pull_auth_value: "",
   default_warehouse: "Gudang Merak",
   updated_by: "Super Admin",
@@ -173,7 +195,6 @@ function parseValidDate(raw: unknown): string | null {
   const s = cleanStr(raw);
   if (!s || s === "0000-00-00") return null;
 
-  // ISO YYYY-MM-DD (or ISO timestamp)
   const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
@@ -184,7 +205,6 @@ function parseValidDate(raw: unknown): string | null {
     }
   }
 
-  // MM/DD/YYYY
   const slashMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   if (slashMatch) {
     const m = Math.max(1, Math.min(12, Number(slashMatch[1])));
@@ -197,12 +217,31 @@ function parseValidDate(raw: unknown): string | null {
   return null;
 }
 
+function detectServiceItem(row: DetSpkRawRow, uraian: string): boolean {
+  const jasaVal = cleanStr(row.jasa).toLowerCase();
+  if (jasaVal && !["0", "false", "no", "tidak", "barang", "-"].includes(jasaVal)) {
+    return true;
+  }
+  const u = uraian.toUpperCase();
+  return (
+    u.startsWith("JASA ") ||
+    u.startsWith("JASA,") ||
+    u.startsWith("ONGKOS ") ||
+    u.startsWith("BIAYA ") ||
+    u.startsWith("SEWA ") ||
+    u.startsWith("MOBILISASI") ||
+    u.includes("SERVICE BOAT") ||
+    u.includes("HOTWORK PERMIT") ||
+    u.includes("MAN POWER")
+  );
+}
+
 export function resolveVesselNameFromDetSpk(
   spkNum: string,
   rows: DetSpkRawRow[]
 ): string {
   for (const r of rows) {
-    const explicit = cleanStr(r.nama_kapal || r.vessel_name);
+    const explicit = cleanStr(r.kapal_name || r.nama_kapal || r.vessel_name);
     if (explicit) return explicit;
     const code = cleanStr(r.kapal);
     if (code && KAPAL_CODE_MAP[code]) return KAPAL_CODE_MAP[code];
@@ -285,23 +324,31 @@ export function stageDetSpkRowsForTug5(
     const isDuplicate = existingTug5SpkSet.has(normalizedSpk);
     const vesselName = resolveVesselNameFromDetSpk(spkNum, groupRows);
 
+    let titleSpk = "";
+    let vendorName = "";
     let resolvedDate: string | null = null;
+
     for (const r of groupRows) {
-      resolvedDate =
-        parseValidDate(r.request_date) ||
-        parseValidDate(r.tanggal) ||
-        parseValidDate(r.received) ||
-        parseValidDate(r.sts_date) ||
-        parseValidDate(r.sta_date) ||
-        parseValidDate(r.os_date);
-      if (resolvedDate) break;
+      if (!titleSpk && r.spk?.title_spk) titleSpk = cleanStr(r.spk.title_spk);
+      if (!vendorName && r.spk?.vendor_name) vendorName = cleanStr(r.spk.vendor_name);
+      if (!resolvedDate) {
+        resolvedDate =
+          parseValidDate(r.spk?.date_spk) ||
+          parseValidDate(r.request_date) ||
+          parseValidDate(r.tanggal) ||
+          parseValidDate(r.received) ||
+          parseValidDate(r.sts_date) ||
+          parseValidDate(r.sta_date) ||
+          parseValidDate(r.os_date);
+      }
     }
     const finalDate = resolvedDate || todayIso;
 
     let minNo = Number.MAX_SAFE_INTEGER;
     let maxNo = 0;
+    let serviceCount = 0;
 
-    const items: MaterialRequestItem[] = groupRows.map((row, idx) => {
+    const items: StagedSpkItemPreview[] = groupRows.map((row, idx) => {
       const rNo = parseRowNo(row.no);
       if (rNo > 0) {
         if (rNo < minNo) minNo = rNo;
@@ -323,6 +370,9 @@ export function stageDetSpkRowsForTug5(
       const rawPrice = cleanStr(row.harga_satuan ?? row.unit_price).replace(",", ".");
       const price = parseFloat(rawPrice);
 
+      const isService = detectServiceItem(row, uraian);
+      if (isService) serviceCount += 1;
+
       return {
         spare_part_id: `sp-api-${Date.now()}-${spkCounter}-${idx + 1}`,
         spare_part_name: uraian,
@@ -332,8 +382,10 @@ export function stageDetSpkRowsForTug5(
         remaining_stock: 10,
         requested_qty: qty,
         unit_price: Number.isFinite(price) && price > 0 ? price : 0,
-        notes: cleanStr(row.notes) || `Sinkronisasi API SPK ${spkNum}`,
-        item_status: "Pending"
+        notes: cleanStr(row.notes) || `Permintaan SPK ${spkNum}`,
+        item_status: "Pending",
+        row_no: rNo || undefined,
+        is_service_item: isService
       };
     });
 
@@ -341,9 +393,12 @@ export function stageDetSpkRowsForTug5(
       spk_number: spkNum,
       vessel_name: vesselName,
       request_date: finalDate,
+      title_spk: titleSpk || undefined,
+      vendor_name: vendorName || undefined,
       min_row_no: minNo === Number.MAX_SAFE_INTEGER ? 0 : minNo,
       max_row_no: maxNo,
       item_count: items.length,
+      service_item_count: serviceCount,
       is_duplicate: isDuplicate,
       duplicate_reason: isDuplicate
         ? "Nomor SPK sudah terdaftar di TUG 5"
@@ -379,7 +434,16 @@ export function buildMaterialRequestsFromStagedSpks(
   const stamp = Date.now();
   return selectedSpks.map((spk, index) => {
     const seqNum = currentMaxSeq + index + 1;
-    const firstItem = spk.items[0]?.spare_part_name?.slice(0, 50) || "Material Kapal";
+    const summaryLabel =
+      spk.title_spk?.slice(0, 70) ||
+      spk.items[0]?.spare_part_name?.slice(0, 55) ||
+      "Material Kapal";
+    const vendorSuffix = spk.vendor_name ? ` | Vendor: ${spk.vendor_name}` : "";
+
+    const cleanItems: MaterialRequestItem[] = spk.items.map(
+      ({ row_no: _rn, is_service_item: _is, ...rest }) => rest
+    );
+
     return {
       id: `mr-bridge-${stamp}-${index + 1}`,
       request_number: `MR-${year}-${String(seqNum).padStart(6, "0")}`,
@@ -396,21 +460,23 @@ export function buildMaterialRequestsFromStagedSpks(
       function_code: "ARMADA",
       urgency: "Normal",
       department: "Engine Room",
-      remarks: `Permintaan Material TUG 5 via API Bridge untuk SPK ${spk.spk_number} - ${firstItem}`,
+      remarks: `Permintaan Material TUG 5 SPK ${spk.spk_number} - ${summaryLabel}${vendorSuffix}`,
       status: "Submitted",
       alfin_signed: false,
       emir_signed: false,
       sumbono_signed: false,
       aldi_signed: false,
-      items: spk.items,
+      items: cleanItems,
       created_at: `${spk.request_date}T08:30:00.000Z`,
       updated_at: new Date().toISOString()
     };
   });
 }
 
-export function getMaxTug5SeqNumber(requests: Array<{ request_number?: string; tug5_number?: string }>): number {
-  let maxSeq = 836; // Last imported November sequence
+export function getMaxTug5SeqNumber(
+  requests: Array<{ request_number?: string; tug5_number?: string }>
+): number {
+  let maxSeq = 836;
   for (const r of requests) {
     const reqNum = String(r.request_number || "");
     if (reqNum.startsWith("MR6-")) continue;
