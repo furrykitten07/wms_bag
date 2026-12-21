@@ -67,6 +67,10 @@ export interface ApiBridgeConfig {
 export interface StagedSpkItemPreview extends MaterialRequestItem {
   row_no?: number;
   is_service_item?: boolean;
+  receipt?: string;
+  received_date?: string;
+  subtotal?: number;
+  row_status?: string;
 }
 
 export interface StagedSpkPreview {
@@ -75,6 +79,9 @@ export interface StagedSpkPreview {
   request_date: string;
   title_spk?: string;
   vendor_name?: string;
+  del_time?: string;
+  receipt_numbers?: string[];
+  total_value: number;
   max_row_no: number;
   min_row_no: number;
   item_count: number;
@@ -326,11 +333,16 @@ export function stageDetSpkRowsForTug5(
 
     let titleSpk = "";
     let vendorName = "";
+    let delTime = "";
     let resolvedDate: string | null = null;
+    const receiptSet = new Set<string>();
 
     for (const r of groupRows) {
       if (!titleSpk && r.spk?.title_spk) titleSpk = cleanStr(r.spk.title_spk);
       if (!vendorName && r.spk?.vendor_name) vendorName = cleanStr(r.spk.vendor_name);
+      if (!delTime && r.spk?.del_time) delTime = cleanStr(r.spk.del_time);
+      const rec = cleanStr((r as Record<string, unknown>).receipt);
+      if (rec) receiptSet.add(rec);
       if (!resolvedDate) {
         resolvedDate =
           parseValidDate(r.spk?.date_spk) ||
@@ -347,6 +359,7 @@ export function stageDetSpkRowsForTug5(
     let minNo = Number.MAX_SAFE_INTEGER;
     let maxNo = 0;
     let serviceCount = 0;
+    let totalValue = 0;
 
     const items: StagedSpkItemPreview[] = groupRows.map((row, idx) => {
       const rNo = parseRowNo(row.no);
@@ -368,10 +381,21 @@ export function stageDetSpkRowsForTug5(
 
       const unit = cleanStr(row.satuan || row.unit) || "pcs";
       const rawPrice = cleanStr(row.harga_satuan ?? row.unit_price).replace(",", ".");
-      const price = parseFloat(rawPrice);
+      const parsedPrice = parseFloat(rawPrice);
+      const safePrice = Number.isFinite(parsedPrice) && parsedPrice > 0 ? parsedPrice : 0;
+
+      const rawSub = cleanStr(row.subtotal).replace(",", ".");
+      const parsedSub = parseFloat(rawSub);
+      const safeSub =
+        Number.isFinite(parsedSub) && parsedSub > 0 ? parsedSub : safePrice * qty;
+      totalValue += safeSub;
 
       const isService = detectServiceItem(row, uraian);
       if (isService) serviceCount += 1;
+
+      const rowReceipt = cleanStr((row as Record<string, unknown>).receipt);
+      const rowReceivedDate = parseValidDate(row.received) || undefined;
+      const rowStatus = cleanStr(row.status) || undefined;
 
       return {
         spare_part_id: `sp-api-${Date.now()}-${spkCounter}-${idx + 1}`,
@@ -381,11 +405,15 @@ export function stageDetSpkRowsForTug5(
         avg_monthly_usage: 1,
         remaining_stock: 10,
         requested_qty: qty,
-        unit_price: Number.isFinite(price) && price > 0 ? price : 0,
+        unit_price: safePrice,
         notes: cleanStr(row.notes) || `Permintaan SPK ${spkNum}`,
         item_status: "Pending",
         row_no: rNo || undefined,
-        is_service_item: isService
+        is_service_item: isService,
+        receipt: rowReceipt || undefined,
+        received_date: rowReceivedDate,
+        subtotal: safeSub,
+        row_status: rowStatus
       };
     });
 
@@ -395,6 +423,9 @@ export function stageDetSpkRowsForTug5(
       request_date: finalDate,
       title_spk: titleSpk || undefined,
       vendor_name: vendorName || undefined,
+      del_time: delTime || undefined,
+      receipt_numbers: receiptSet.size > 0 ? Array.from(receiptSet) : undefined,
+      total_value: totalValue,
       min_row_no: minNo === Number.MAX_SAFE_INTEGER ? 0 : minNo,
       max_row_no: maxNo,
       item_count: items.length,
@@ -441,7 +472,15 @@ export function buildMaterialRequestsFromStagedSpks(
     const vendorSuffix = spk.vendor_name ? ` | Vendor: ${spk.vendor_name}` : "";
 
     const cleanItems: MaterialRequestItem[] = spk.items.map(
-      ({ row_no: _rn, is_service_item: _is, ...rest }) => rest
+      ({
+        row_no: _rn,
+        is_service_item: _is,
+        receipt: _rc,
+        received_date: _rd,
+        subtotal: _sb,
+        row_status: _rs,
+        ...rest
+      }) => rest
     );
 
     return {

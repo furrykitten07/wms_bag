@@ -30,7 +30,13 @@ import {
   SlidersHorizontal,
   Server,
   Sparkles,
-  Wrench
+  Wrench,
+  Calendar,
+  Clock,
+  X,
+  Ship,
+  Building2,
+  FileText
 } from "lucide-react";
 import { MaterialRequest, User } from "../types.js";
 import { supabase, isSupabaseConfigured } from "../supabaseClient.js";
@@ -57,6 +63,24 @@ interface ApiBridgeAdminViewProps {
 const LOCAL_CONFIG_KEY = "wms_api_bridge_config_v1";
 const LOCAL_INBOX_KEY = "wms_api_bridge_inbox_v1";
 const LOCAL_LOGS_KEY = "wms_api_bridge_logs_v1";
+
+const MONTH_OPTIONS = [
+  { value: "ALL", label: "Semua Bulan (1 Tahun)" },
+  { value: "01", label: "Januari" },
+  { value: "02", label: "Februari" },
+  { value: "03", label: "Maret" },
+  { value: "04", label: "April" },
+  { value: "05", label: "Mei" },
+  { value: "06", label: "Juni" },
+  { value: "07", label: "Juli" },
+  { value: "08", label: "Agustus" },
+  { value: "09", label: "September" },
+  { value: "10", label: "Oktober" },
+  { value: "11", label: "November" },
+  { value: "12", label: "Desember" }
+];
+
+const YEAR_OPTIONS = ["2026", "2025", "2024", "ALL"];
 
 const VALID_MR_COLUMNS = new Set([
   "id",
@@ -99,14 +123,45 @@ function generateRandomApiKey(): string {
   return `BAG-WMS-${new Date().getFullYear()}-${suffix}`;
 }
 
-function getDefaultMonthRange(): { start: string; end: string } {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = now.getMonth() + 1;
-  const lastDay = new Date(y, m, 0).getDate();
+function getDaysInMonth(yearStr: string, monthStr: string): number {
+  const y = Number(yearStr);
+  const m = Number(monthStr);
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) return 31;
+  return new Date(y, m, 0).getDate();
+}
+
+function computeDateRangeFromSelectors(
+  year: string,
+  month: string,
+  day: string
+): { from: string; to: string; label: string } {
+  if (year === "ALL") {
+    return { from: "", to: "", label: "Semua Tahun & Tanggal" };
+  }
+  if (month === "ALL") {
+    return {
+      from: `${year}-01-01`,
+      to: `${year}-12-31`,
+      label: `Sepanjang Tahun ${year}`
+    };
+  }
+  const monthLabel =
+    MONTH_OPTIONS.find((m) => m.value === month)?.label || month;
+  const maxDay = getDaysInMonth(year, month);
+  if (day !== "ALL") {
+    const dNum = Math.max(1, Math.min(maxDay, Number(day) || 1));
+    const dPad = String(dNum).padStart(2, "0");
+    const exact = `${year}-${month}-${dPad}`;
+    return {
+      from: exact,
+      to: exact,
+      label: `Tanggal ${dNum} ${monthLabel} ${year}`
+    };
+  }
   return {
-    start: `${y}-${String(m).padStart(2, "0")}-01`,
-    end: `${y}-${String(m).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`
+    from: `${year}-${month}-01`,
+    to: `${year}-${month}-${String(maxDay).padStart(2, "0")}`,
+    label: `Bulan ${monthLabel} ${year}`
   };
 }
 
@@ -172,7 +227,6 @@ export default function ApiBridgeAdminView({
     text: string;
   } | null>(null);
 
-  // Server Environment Variable status for DET_SPK_API_KEY
   const [envStatus, setEnvStatus] = useState<{
     checked: boolean;
     configured: boolean;
@@ -185,21 +239,38 @@ export default function ApiBridgeAdminView({
     baseUrl: "https://sertifikasibag.com/logistik_home/api/det_spk.php"
   });
 
-  // Selective Pull Filters (Step 1)
-  const defaultRange = useMemo(() => getDefaultMonthRange(), []);
-  const [pullMode, setPullMode] = useState<"FILTER" | "AFTER_NO">("FILTER");
-  const [filterSpkDateFrom, setFilterSpkDateFrom] = useState<string>(defaultRange.start);
-  const [filterSpkDateTo, setFilterSpkDateTo] = useState<string>(defaultRange.end);
+  // STEP 1: Year / Month / Day selector + Latest + after_no modes
+  const nowDate = useMemo(() => new Date(), []);
+  const [pullMode, setPullMode] = useState<"CALENDAR" | "LATEST" | "AFTER_NO">("CALENDAR");
+  const [selectedYear, setSelectedYear] = useState<string>(String(nowDate.getFullYear()));
+  const [selectedMonth, setSelectedMonth] = useState<string>(
+    String(nowDate.getMonth() + 1).padStart(2, "0")
+  );
+  const [selectedDay, setSelectedDay] = useState<string>("ALL");
+  const [dateFieldType, setDateFieldType] = useState<"SPK" | "RECEIVED">("SPK");
+  const [latestRowLimit, setLatestRowLimit] = useState<number>(200);
   const [filterKapal, setFilterKapal] = useState<string>("");
   const [filterNoSpk, setFilterNoSpk] = useState<string>("");
   const [filterQuery, setFilterQuery] = useState<string>("");
   const [filterReceivedOnly, setFilterReceivedOnly] = useState<boolean>(false);
   const [filterAfterNo, setFilterAfterNo] = useState<number>(44469);
 
-  // Pull Preview & Selective Curation State (Steps 2 & 3)
+  const activeCalendarRange = useMemo(
+    () => computeDateRangeFromSelectors(selectedYear, selectedMonth, selectedDay),
+    [selectedYear, selectedMonth, selectedDay]
+  );
+
+  const dayOptionsForMonth = useMemo(() => {
+    if (selectedYear === "ALL" || selectedMonth === "ALL") return [];
+    const maxDay = getDaysInMonth(selectedYear, selectedMonth);
+    return Array.from({ length: maxDay }, (_, i) => String(i + 1).padStart(2, "0"));
+  }, [selectedYear, selectedMonth]);
+
+  // STEP 2 & 3: Preview, Expand All, View Detail Modal, Selective Curation
   const [pullLoading, setPullLoading] = useState<boolean>(false);
   const [pullSummary, setPullSummary] = useState<{
-    sourceMode: "FILTER" | "AFTER_NO";
+    sourceMode: "CALENDAR" | "LATEST" | "AFTER_NO";
+    periodLabel: string;
     totalRows: number;
     pagesFetched: number;
     elapsedMs: number;
@@ -210,11 +281,10 @@ export default function ApiBridgeAdminView({
   const [previewSpks, setPreviewSpks] = useState<StagedSpkPreview[]>([]);
   const [previewFilterTab, setPreviewFilterTab] = useState<"NEW" | "ALL" | "DUP">("NEW");
   const [previewSearch, setPreviewSearch] = useState<string>("");
-  // Default = EMPTY (no auto select-all!) so Super Admin manually curates SPKs
   const [selectedPreviewSpks, setSelectedPreviewSpks] = useState<Record<string, boolean>>({});
-  // Per-item selection inside each SPK: spkNumber -> itemIdx -> boolean (default true per item)
   const [excludedItemKeys, setExcludedItemKeys] = useState<Record<string, boolean>>({});
-  const [expandedPreviewSpk, setExpandedPreviewSpk] = useState<string | null>(null);
+  const [expandedSpkSet, setExpandedSpkSet] = useState<Record<string, boolean>>({});
+  const [viewModalSpkNumber, setViewModalSpkNumber] = useState<string | null>(null);
   const [publishingSelected, setPublishingSelected] = useState<boolean>(false);
 
   // Webhook Inbox state
@@ -244,7 +314,7 @@ export default function ApiBridgeAdminView({
     setStatusBanner({ type, text });
     window.setTimeout(() => {
       setStatusBanner((prev) => (prev?.text === text ? null : prev));
-    }, 7000);
+    }, 7500);
   };
 
   const copyText = (id: string, text: string) => {
@@ -364,7 +434,6 @@ export default function ApiBridgeAdminView({
     setInboxBatches(resolvedInbox);
     setLogs(resolvedLogs);
 
-    // Webhook inbox starts unchecked so user curates manually as well
     const initInboxSel: Record<string, Record<string, boolean>> = {};
     for (const batch of resolvedInbox) {
       initInboxSel[batch.id] = {};
@@ -456,22 +525,41 @@ export default function ApiBridgeAdminView({
   };
 
   // ===========================================================================
-  // STEP 1: PULL PREVIEW FROM det_spk.php VIA VERCEL SERVER ENV PROXY
+  // STEP 1: PULL PREVIEW FROM det_spk.php (CALENDAR / LATEST / AFTER_NO)
   // ===========================================================================
-  const handlePullPreview = async () => {
+  const handlePullPreview = async (overrideMode?: "CALENDAR" | "LATEST" | "AFTER_NO") => {
+    const activeMode = overrideMode || pullMode;
     setPullLoading(true);
     try {
-      const filters: Record<string, unknown> = {
-        per_page: 500,
-        max_pages: 6,
-        sort: "no_asc"
-      };
+      const filters: Record<string, unknown> = {};
+      let periodLabel = "";
 
-      if (pullMode === "AFTER_NO") {
+      if (activeMode === "LATEST") {
+        filters.per_page = latestRowLimit;
+        filters.max_pages = 1;
+        filters.sort = "no_desc";
+        periodLabel = `${latestRowLimit} Baris Terbaru det_spk`;
+      } else if (activeMode === "AFTER_NO") {
         filters.after_no = Math.max(0, Number(filterAfterNo) || 0);
+        filters.per_page = 500;
+        filters.max_pages = 6;
+        filters.sort = "no_asc";
+        periodLabel = `Data Baru setelah no #${filters.after_no}`;
       } else {
-        if (filterSpkDateFrom.trim()) filters.spk_date_from = filterSpkDateFrom.trim();
-        if (filterSpkDateTo.trim()) filters.spk_date_to = filterSpkDateTo.trim();
+        filters.per_page = 500;
+        filters.max_pages = 6;
+        filters.sort = "no_asc";
+        periodLabel = activeCalendarRange.label;
+
+        if (activeCalendarRange.from && activeCalendarRange.to) {
+          if (dateFieldType === "SPK") {
+            filters.spk_date_from = activeCalendarRange.from;
+            filters.spk_date_to = activeCalendarRange.to;
+          } else {
+            filters.date_from = activeCalendarRange.from;
+            filters.date_to = activeCalendarRange.to;
+          }
+        }
         if (filterKapal.trim()) filters.kapal = filterKapal.trim();
         if (filterNoSpk.trim()) {
           filters.no_spk = filterNoSpk.trim();
@@ -496,7 +584,6 @@ export default function ApiBridgeAdminView({
       }
 
       const rows: DetSpkRawRow[] = normalizeIncomingPayloadToRows(json.data);
-      // Live duplicate check against Supabase right when preview loads!
       const liveState = await fetchLiveSupabaseTug5State();
       const mergedExisting = new Set<string>([
         ...existingTug5SpkSet,
@@ -504,19 +591,20 @@ export default function ApiBridgeAdminView({
       ]);
 
       const staged = stageDetSpkRowsForTug5(rows, mergedExisting, config.last_synced_no, {
-        ignoreWatermark: pullMode === "FILTER",
+        ignoreWatermark: activeMode !== "AFTER_NO",
         source: envStatus.baseHost || "sertifikasibag.com",
         mode: "PULL_API"
       });
 
       setPreviewSpks(staged.spks);
-      // IMPORTANT: Start with ZERO selected so user curates manually!
       setSelectedPreviewSpks({});
       setExcludedItemKeys({});
-      setExpandedPreviewSpk(null);
+      setExpandedSpkSet({});
+      setViewModalSpkNumber(null);
       setPreviewFilterTab(staged.new_spk_count > 0 ? "NEW" : "ALL");
       setPullSummary({
-        sourceMode: pullMode,
+        sourceMode: activeMode,
+        periodLabel,
         totalRows: Number(json.total_rows || rows.length),
         pagesFetched: Number(json.pages_fetched || 1),
         elapsedMs: Number(json.elapsed_ms || 0),
@@ -528,7 +616,7 @@ export default function ApiBridgeAdminView({
       await appendBridgeLog({
         id: `log-${Date.now()}`,
         timestamp: new Date().toISOString(),
-        action: pullMode === "AFTER_NO" ? "PREVIEW_AFTER_NO" : "PREVIEW_FILTERED",
+        action: `PREVIEW_${activeMode}`,
         source: envStatus.baseHost || "sertifikasibag.com",
         status: staged.new_spk_count > 0 ? "SUCCESS" : "SKIPPED",
         http_status: Number(json.http_status || 200),
@@ -536,19 +624,19 @@ export default function ApiBridgeAdminView({
         new_spks: staged.new_spk_count,
         duplicate_spks: staged.duplicate_spk_count,
         max_no: Number(json.last_no || staged.max_row_no || config.last_synced_no),
-        message: `Pratinjau menarik ${rows.length} baris (${json.pages_fetched || 1} hal): ${staged.new_spk_count} SPK baru siap dipilah, ${staged.duplicate_spk_count} duplikat dikunci. Belum masuk TUG 5.`,
+        message: `Pratinjau (${periodLabel}): ${rows.length} baris, ${staged.new_spk_count} SPK baru siap dipilah, ${staged.duplicate_spk_count} duplikat terkunci.`,
         operator: currentUser.name || currentUser.username
       });
 
       if (rows.length === 0) {
         showToast(
           "info",
-          "Koneksi sukses, tetapi tidak ada data det_spk yang cocok dengan filter tersebut."
+          `Tidak ditemukan data det_spk pada periode "${periodLabel}". Coba ganti bulan atau gunakan tab Lihat Data Terbaru.`
         );
       } else {
         showToast(
           "success",
-          `Pratinjau siap: ${staged.new_spk_count} SPK baru untuk Anda pilah, ${staged.duplicate_spk_count} SPK duplikat otomatis terkunci. Belum ada data yang masuk TUG 5.`
+          `Pratinjau "${periodLabel}" berhasil dimuat: ${staged.new_spk_count} SPK baru untuk dipilah dan ${staged.duplicate_spk_count} duplikat otomatis terkunci.`
         );
       }
     } catch (err) {
@@ -576,7 +664,6 @@ export default function ApiBridgeAdminView({
     }
   };
 
-  // Filtered preview list (live-checked against existingTug5SpkSet)
   const annotatedPreviewSpks = useMemo(() => {
     return previewSpks.map((spk) => {
       const liveDup =
@@ -610,7 +697,6 @@ export default function ApiBridgeAdminView({
     let dupSpks = 0;
     let selectedSpksCount = 0;
     let selectedItemsCount = 0;
-    let serviceRowsInSelected = 0;
 
     for (const spk of annotatedPreviewSpks) {
       if (spk.is_duplicate) {
@@ -625,18 +711,25 @@ export default function ApiBridgeAdminView({
         if (activeItems.length > 0) {
           selectedSpksCount += 1;
           selectedItemsCount += activeItems.length;
-          serviceRowsInSelected += activeItems.filter((it) => it.is_service_item).length;
         }
       }
     }
-    return {
-      newSpks,
-      dupSpks,
-      selectedSpksCount,
-      selectedItemsCount,
-      serviceRowsInSelected
-    };
+    return { newSpks, dupSpks, selectedSpksCount, selectedItemsCount };
   }, [annotatedPreviewSpks, selectedPreviewSpks, excludedItemKeys]);
+
+  const allVisibleExpanded =
+    filteredPreviewSpks.length > 0 &&
+    filteredPreviewSpks.every((s) => Boolean(expandedSpkSet[s.spk_number]));
+
+  const handleToggleExpandAll = () => {
+    if (allVisibleExpanded) {
+      setExpandedSpkSet({});
+    } else {
+      const next: Record<string, boolean> = {};
+      for (const s of filteredPreviewSpks) next[s.spk_number] = true;
+      setExpandedSpkSet(next);
+    }
+  };
 
   const handleSelectVisibleNewSpks = () => {
     const next = { ...selectedPreviewSpks };
@@ -666,13 +759,18 @@ export default function ApiBridgeAdminView({
     showToast(
       "info",
       count > 0
-        ? `${count} baris jasa/biaya otomatis dilepas centangnya agar hanya barang gudang yang masuk ke TUG 5.`
+        ? `${count} baris jasa otomatis dilepas centangnya agar hanya barang gudang yang masuk ke TUG 5.`
         : "Tidak ditemukan baris jasa pada pratinjau saat ini."
     );
   };
 
+  const modalSpk = useMemo(() => {
+    if (!viewModalSpkNumber) return null;
+    return annotatedPreviewSpks.find((s) => s.spk_number === viewModalSpkNumber) || null;
+  }, [viewModalSpkNumber, annotatedPreviewSpks]);
+
   // ===========================================================================
-  // STEP 4: PUBLISH ONLY CURATED SPKs & ITEMS TO TUG 5 (2-LAYER DEDUP CHECK!)
+  // STEP 4: PUBLISH ONLY CURATED SPKs TO TUG 5 (2-LAYER ANTI DUPLICATE CHECK!)
   // ===========================================================================
   const handlePublishSelectedPreviewToTug5 = async () => {
     const candidateSpks: StagedSpkPreview[] = [];
@@ -697,7 +795,6 @@ export default function ApiBridgeAdminView({
 
     setPublishingSelected(true);
     try {
-      // LAYER 2 REAL-TIME DEDUP CHECK directly against live Supabase right before insert!
       const liveState = await fetchLiveSupabaseTug5State();
       const liveExisting = new Set<string>([
         ...existingTug5SpkSet,
@@ -718,7 +815,7 @@ export default function ApiBridgeAdminView({
       if (safeToInsert.length === 0) {
         showToast(
           "info",
-          `Semua SPK yang dipilih (${blockedLateDups.join(", ")}) ternyata sudah terdaftar di TUG 5 Supabase sehingga tidak ada yang digandakan.`
+          `Semua SPK yang dipilih (${blockedLateDups.join(", ")}) ternyata sudah ada di TUG 5 Supabase sehingga tidak ada yang digandakan.`
         );
         await onRefresh();
         return;
@@ -743,9 +840,8 @@ export default function ApiBridgeAdminView({
           return clean;
         });
 
-        const batchSize = 25;
-        for (let i = 0; i < sanitizedRows.length; i += batchSize) {
-          const chunk = sanitizedRows.slice(i, i + batchSize);
+        for (let i = 0; i < sanitizedRows.length; i += 25) {
+          const chunk = sanitizedRows.slice(i, i + 25);
           const { error } = await supabase
             .from("material_requests")
             .upsert(chunk, { onConflict: "id" });
@@ -753,7 +849,6 @@ export default function ApiBridgeAdminView({
         }
       }
 
-      // Only advance last_synced_no watermark automatically if user pulled via AFTER_NO AND processed all new SPKs in preview
       const insertedSet = new Set(
         safeToInsert.map((s) => s.spk_number.trim().toUpperCase())
       );
@@ -787,11 +882,10 @@ export default function ApiBridgeAdminView({
         new_spks: safeToInsert.length,
         duplicate_spks: blockedLateDups.length,
         max_no: nextWatermark,
-        message: `Super Admin menerbitkan ${safeToInsert.length} SPK terpilih (${totalInsertedItems} item) ke TUG 5: ${newMRs[0]?.tug5_number} s.d. ${newMRs[newMRs.length - 1]?.tug5_number}.${blockedLateDups.length > 0 ? ` (${blockedLateDups.length} duplikat terblokir di cek lapis 2)` : ""}`,
+        message: `Super Admin menerbitkan ${safeToInsert.length} SPK terpilih (${totalInsertedItems} item) ke TUG 5: ${newMRs[0]?.tug5_number} s.d. ${newMRs[newMRs.length - 1]?.tug5_number}.`,
         operator: currentUser.name || currentUser.username
       });
 
-      // Mark inserted SPKs as duplicate immediately in preview and clear their selection
       setPreviewSpks((prev) =>
         prev.map((spk) =>
           insertedSet.has(spk.spk_number.trim().toUpperCase())
@@ -812,7 +906,7 @@ export default function ApiBridgeAdminView({
       await onRefresh();
       showToast(
         "success",
-        `${safeToInsert.length} SPK terpilih (${totalInsertedItems} item) berhasil masuk ke menu Permintaan Barang TUG 5 (${newMRs[0]?.tug5_number} s.d. ${newMRs[newMRs.length - 1]?.tug5_number}).${blockedLateDups.length > 0 ? ` ${blockedLateDups.length} duplikat otomatis ditahan.` : ""}`
+        `${safeToInsert.length} SPK terpilih (${totalInsertedItems} item) berhasil masuk ke Permintaan Barang TUG 5 (${newMRs[0]?.tug5_number} s.d. ${newMRs[newMRs.length - 1]?.tug5_number}).`
       );
     } catch (err) {
       showToast(
@@ -824,7 +918,6 @@ export default function ApiBridgeAdminView({
     }
   };
 
-  // Webhook config save & inbox handlers
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingConfig(true);
@@ -833,10 +926,7 @@ export default function ApiBridgeAdminView({
       setFilterAfterNo(config.last_synced_no);
       showToast("success", "Konfigurasi Jembatan API berhasil disimpan.");
     } catch (err) {
-      showToast(
-        "error",
-        err instanceof Error ? err.message : "Gagal menyimpan konfigurasi."
-      );
+      showToast("error", err instanceof Error ? err.message : "Gagal menyimpan konfigurasi.");
     } finally {
       setSavingConfig(false);
     }
@@ -937,7 +1027,7 @@ export default function ApiBridgeAdminView({
 
   return (
     <div className="flex-1 overflow-y-auto bg-slate-50 p-4 sm:p-6 space-y-5">
-      {/* Top Executive Header */}
+      {/* Executive Header */}
       <div className="bg-slate-900 text-white rounded-2xl p-5 sm:p-6 shadow-lg border border-slate-800">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
@@ -955,21 +1045,21 @@ export default function ApiBridgeAdminView({
               >
                 <Server className="w-3 h-3" />
                 {envStatus.configured
-                  ? `API Key Aman di Vercel (${envStatus.baseHost})`
+                  ? `Terhubung Aman via Server Vercel (${envStatus.baseHost})`
                   : "Menunggu DET_SPK_API_KEY di Vercel Env"}
               </span>
             </div>
             <h1 className="text-lg sm:text-xl font-black tracking-tight flex items-center gap-2.5">
               <Link2 className="w-5 h-5 text-sky-400" />
-              <span>Jembatan API det_spk ke TUG 5 (Pilah Selektif &amp; Anti Duplikat)</span>
+              <span>Jembatan API det_spk ke TUG 5 (Pilah Selektif &amp; View Isi SPK)</span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-3xl">
-              Tarik pratinjau data SPK dari API{" "}
+              Pilih Tahun, Bulan, dan Tanggal atau lihat data terbaru dari{" "}
               <code className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-xs">
                 {envStatus.baseHost}/logistik_home/api/det_spk.php
-              </code>{" "}
-              sesuai filter, pilah manual SPK dan item barangnya, lalu terbitkan hanya yang
-              Anda pilih ke TUG 5 dengan pengecekan duplikat 2 lapis.
+              </code>
+              , lihat detail isi masing-masing SPK lewat tombol View, lalu tarik sebagian atau
+              semuanya ke TUG 5 tanpa duplikat.
             </p>
           </div>
 
@@ -987,7 +1077,7 @@ export default function ApiBridgeAdminView({
           </button>
         </div>
 
-        {/* Summary KPI Cards */}
+        {/* Summary KPIs */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5">
           <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
             <div className="text-[10px] font-mono uppercase text-slate-400">
@@ -1011,13 +1101,13 @@ export default function ApiBridgeAdminView({
 
           <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
             <div className="text-[10px] font-mono uppercase text-slate-400">
-              Pratinjau SPK Dipilih
+              SPK Dipilih untuk Ditarik
             </div>
             <div className="text-lg font-black font-mono text-emerald-300 mt-0.5">
               {previewCounts.selectedSpksCount} SPK ({previewCounts.selectedItemsCount} Item)
             </div>
             <div className="text-[11px] text-slate-400">
-              Dari {previewCounts.newSpks} SPK baru hasil tarikan
+              Dari {previewCounts.newSpks} SPK baru di pratinjau
             </div>
           </div>
 
@@ -1040,21 +1130,21 @@ export default function ApiBridgeAdminView({
             <Lock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
             <div className="space-y-1.5 text-xs">
               <div className="font-black text-sm text-amber-900">
-                1 Langkah Keamanan di Vercel Sebelum Tarik Data Langsung:
+                Pasang 1 Kali di Vercel Environment Variables Sebelum Tarik Data:
               </div>
               <p className="leading-relaxed">
-                Sesuai arahan keamanan, API Key <strong>tidak disimpan di kode frontend atau GitHub</strong>.
-                Pasang sekali saja di <strong>Vercel Dashboard → Project Settings → Environment Variables</strong>, lalu klik <strong>Redeploy</strong>:
+                Buka <strong>Vercel Dashboard → Project Settings → Environment Variables</strong>,
+                tambahkan <strong>DET_SPK_API_KEY</strong> dengan nilai kunci API dari teman Anda,
+                lalu klik <strong>Redeploy</strong>. Setelah itu tombol pratinjau akan langsung aktif
+                tanpa pernah menaruh kunci di kode browser.
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <div className="inline-flex items-center gap-2 bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 font-mono text-[11px]">
                   <span className="font-black text-amber-900">DET_SPK_API_KEY</span>
-                  <span className="text-slate-400">=</span>
-                  <span className="text-slate-600">API Key dari WhatsApp teman Anda</span>
                   <button
                     type="button"
                     onClick={() => copyText("env-key", "DET_SPK_API_KEY")}
-                    className="ml-1 px-1.5 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold cursor-pointer flex items-center gap-1"
+                    className="px-1.5 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold cursor-pointer flex items-center gap-1"
                   >
                     {copiedId === "env-key" ? (
                       <Check className="w-3 h-3 text-emerald-700" />
@@ -1064,17 +1154,13 @@ export default function ApiBridgeAdminView({
                     <span>Salin Nama</span>
                   </button>
                 </div>
-                <div className="inline-flex items-center gap-2 bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 font-mono text-[11px]">
-                  <span className="font-black text-amber-900">DET_SPK_API_URL</span>
-                  <span className="text-slate-400">(opsional, default sudah ke det_spk.php)</span>
-                </div>
               </div>
             </div>
           </div>
         </div>
       )}
 
-      {/* Status Toast Banner */}
+      {/* Status Banner */}
       {statusBanner && (
         <div
           className={`flex items-center gap-2.5 px-4 py-3 rounded-xl border text-xs sm:text-sm font-medium shadow-xs ${
@@ -1098,7 +1184,7 @@ export default function ApiBridgeAdminView({
       <div className="flex flex-wrap gap-2 bg-white p-1.5 rounded-xl border border-slate-200 shadow-xs">
         {(
           [
-            { id: "pull", label: "Tarik & Pilah SMS (Utama)", icon: SlidersHorizontal },
+            { id: "pull", label: "Tarik & Pilah det_spk (Utama)", icon: SlidersHorizontal },
             {
               id: "inbox",
               label: `Kotak Masuk Webhook${pendingInboxCount > 0 ? ` (${pendingInboxCount})` : ""}`,
@@ -1129,111 +1215,209 @@ export default function ApiBridgeAdminView({
       </div>
 
       {/* ===================================================================== */}
-      {/* TAB 1 (PRIMARY): TARIK PRATINJAU & PILAH SELEKTIF KE TUG 5            */}
+      {/* TAB 1: TARIK PRATINJAU (TAHUN / BULAN / TANGGAL) & VIEW ISI SPK       */}
       {/* ===================================================================== */}
       {activeSubTab === "pull" && (
         <div className="space-y-5">
-          {/* STEP 1: Filter Tarik Pratinjau */}
+          {/* STEP 1: Filter Bar */}
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                  <Filter className="w-4 h-4 text-indigo-600" />
-                  <span>Langkah 1: Pilih Filter Tarik Pratinjau dari API det_spk.php</span>
+                  <Calendar className="w-4 h-4 text-indigo-600" />
+                  <span>Langkah 1: Pilih Tahun, Bulan, Tanggal atau Data Terbaru</span>
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Data yang ditarik hanya muncul di pratinjau bawah dan <strong>belum masuk TUG 5</strong> sampai Anda pilah dan setujui.
+                  Klik <strong>Lihat Pratinjau</strong> untuk menampilkan daftar SPK beserta isinya dari website teman Anda. Belum ada data yang masuk ke TUG 5 sebelum Anda pilih.
                 </p>
               </div>
 
-              <div className="inline-flex bg-slate-100 p-1 rounded-xl text-xs font-bold self-start">
+              <div className="inline-flex flex-wrap bg-slate-100 p-1 rounded-xl text-xs font-bold self-start gap-1">
                 <button
                   type="button"
-                  onClick={() => setPullMode("FILTER")}
-                  className={`px-3 py-1.5 rounded-lg cursor-pointer transition-all ${
-                    pullMode === "FILTER"
+                  onClick={() => setPullMode("CALENDAR")}
+                  className={`px-3 py-1.5 rounded-lg cursor-pointer transition-all flex items-center gap-1.5 ${
+                    pullMode === "CALENDAR"
                       ? "bg-white text-indigo-700 shadow-xs"
                       : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
-                  Filter Tanggal / Kapal / SPK
+                  <Calendar className="w-3.5 h-3.5" />
+                  <span>Tahun / Bulan / Tanggal</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPullMode("LATEST")}
+                  className={`px-3 py-1.5 rounded-lg cursor-pointer transition-all flex items-center gap-1.5 ${
+                    pullMode === "LATEST"
+                      ? "bg-white text-indigo-700 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Data Terbaru</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setPullMode("AFTER_NO")}
-                  className={`px-3 py-1.5 rounded-lg cursor-pointer transition-all ${
+                  className={`px-3 py-1.5 rounded-lg cursor-pointer transition-all flex items-center gap-1.5 ${
                     pullMode === "AFTER_NO"
                       ? "bg-white text-indigo-700 shadow-xs"
                       : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
-                  Data Baru Sejak after_no
+                  <Filter className="w-3.5 h-3.5" />
+                  <span>Sejak after_no</span>
                 </button>
               </div>
             </div>
 
-            {pullMode === "FILTER" ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    Tanggal SPK Mulai
-                  </label>
-                  <input
-                    type="date"
-                    value={filterSpkDateFrom}
-                    onChange={(e) => setFilterSpkDateFrom(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
+            {pullMode === "CALENDAR" && (
+              <div className="space-y-3">
+                {/* Row 1: Year / Month / Day / Date Basis */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600">Pilih Tahun</label>
+                    <select
+                      value={selectedYear}
+                      onChange={(e) => {
+                        setSelectedYear(e.target.value);
+                        if (e.target.value === "ALL") {
+                          setSelectedMonth("ALL");
+                          setSelectedDay("ALL");
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      {YEAR_OPTIONS.map((y) => (
+                        <option key={y} value={y}>
+                          {y === "ALL" ? "Semua Tahun" : `Tahun ${y}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600">Pilih Bulan</label>
+                    <select
+                      value={selectedMonth}
+                      disabled={selectedYear === "ALL"}
+                      onChange={(e) => {
+                        setSelectedMonth(e.target.value);
+                        setSelectedDay("ALL");
+                      }}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white disabled:bg-slate-100 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      {MONTH_OPTIONS.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600">
+                      Pilih Tanggal (Opsional)
+                    </label>
+                    <select
+                      value={selectedDay}
+                      disabled={selectedYear === "ALL" || selectedMonth === "ALL"}
+                      onChange={(e) => setSelectedDay(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white disabled:bg-slate-100 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="ALL">Semua Tanggal (1 Bulan Penuh)</option>
+                      {dayOptionsForMonth.map((d) => (
+                        <option key={d} value={d}>
+                          Tanggal {Number(d)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600">
+                      Berdasarkan Tanggal
+                    </label>
+                    <select
+                      value={dateFieldType}
+                      onChange={(e) =>
+                        setDateFieldType(e.target.value as "SPK" | "RECEIVED")
+                      }
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="SPK">Tanggal SPK (date_spk)</option>
+                      <option value="RECEIVED">Tanggal Terima (received)</option>
+                    </select>
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    Tanggal SPK Akhir
-                  </label>
-                  <input
-                    type="date"
-                    value={filterSpkDateTo}
-                    onChange={(e) => setFilterSpkDateTo(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    Kapal (Nama / ID)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="misal: Martha atau 16"
-                    value={filterKapal}
-                    onChange={(e) => setFilterKapal(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    Nomor SPK (Parsial)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="misal: P40 atau 0048.SPBJ"
-                    value={filterNoSpk}
-                    onChange={(e) => setFilterNoSpk(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    Cari Barang / Part No
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="misal: BEARING / FILTER"
-                    value={filterQuery}
-                    onChange={(e) => setFilterQuery(e.target.value)}
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
+
+                {/* Row 2: Optional Vessel / SPK / Free Query */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600">
+                      Filter Kapal (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="misal: Martha, Arimbi, atau 16"
+                      value={filterKapal}
+                      onChange={(e) => setFilterKapal(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600">
+                      Cari Nomor SPK (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="misal: P40 atau 0048.SPBJ"
+                      value={filterNoSpk}
+                      onChange={(e) => setFilterNoSpk(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600">
+                      Cari Nama Barang / Part No (Opsional)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="misal: BEARING, FILTER, JOTUN"
+                      value={filterQuery}
+                      onChange={(e) => setFilterQuery(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
                 </div>
               </div>
-            ) : (
+            )}
+
+            {pullMode === "LATEST" && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-slate-700">
+                    Jumlah Baris Terbaru yang Ditampilkan
+                  </label>
+                  <select
+                    value={latestRowLimit}
+                    onChange={(e) => setLatestRowLimit(Number(e.target.value))}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-800"
+                  >
+                    <option value={100}>100 Baris det_spk Terbaru</option>
+                    <option value={200}>200 Baris det_spk Terbaru (Disarankan)</option>
+                    <option value={350}>350 Baris det_spk Terbaru</option>
+                    <option value={500}>500 Baris det_spk Terbaru</option>
+                  </select>
+                </div>
+                <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  Cocok untuk langsung mengintip SPK paling baru yang diinput di website teman Anda tanpa harus memilih tanggal terlebih dahulu.
+                </p>
+              </div>
+            )}
+
+            {pullMode === "AFTER_NO" && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-slate-700">
@@ -1254,27 +1438,34 @@ export default function ApiBridgeAdminView({
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
-                {pullMode === "FILTER" && (
+              <div className="flex flex-wrap items-center gap-3">
+                {pullMode === "CALENDAR" && (
                   <>
-                    <input
-                      type="checkbox"
-                      checked={filterReceivedOnly}
-                      onChange={(e) => setFilterReceivedOnly(e.target.checked)}
-                      className="w-4 h-4 accent-indigo-600"
-                    />
-                    <span>Hanya item yang sudah ada tanggal terima (received_only=1)</span>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-bold">
+                      <Calendar className="w-3.5 h-3.5" />
+                      <span>Periode: {activeCalendarRange.label}</span>
+                    </span>
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={filterReceivedOnly}
+                        onChange={(e) => setFilterReceivedOnly(e.target.checked)}
+                        className="w-4 h-4 accent-indigo-600"
+                      />
+                      <span>Hanya yang sudah diterima</span>
+                    </label>
                   </>
                 )}
-              </label>
+              </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {pullMode === "FILTER" && (
+                {pullMode === "CALENDAR" && (
                   <button
                     type="button"
                     onClick={() => {
-                      setFilterSpkDateFrom("");
-                      setFilterSpkDateTo("");
+                      setSelectedYear(String(nowDate.getFullYear()));
+                      setSelectedMonth(String(nowDate.getMonth() + 1).padStart(2, "0"));
+                      setSelectedDay("ALL");
                       setFilterKapal("");
                       setFilterNoSpk("");
                       setFilterQuery("");
@@ -1282,52 +1473,48 @@ export default function ApiBridgeAdminView({
                     }}
                     className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-slate-600 cursor-pointer"
                   >
-                    Bersihkan Filter
+                    Reset Filter
                   </button>
                 )}
                 <button
                   type="button"
                   disabled={pullLoading}
-                  onClick={handlePullPreview}
+                  onClick={() => handlePullPreview()}
                   className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-400 text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs transition-colors"
                 >
                   <Download className={`w-4 h-4 ${pullLoading ? "animate-bounce" : ""}`} />
                   <span>
-                    {pullLoading
-                      ? "Menarik Pratinjau dari Server SMS..."
-                      : "Ambil & Tampilkan Pratinjau"}
+                    {pullLoading ? "Memuat Pratinjau det_spk..." : "Lihat Pratinjau det_spk"}
                   </span>
                 </button>
               </div>
             </div>
           </div>
 
-          {/* STEP 2 & 3: Selective Curation Preview */}
+          {/* STEP 2 & 3: Preview Table + View Modal + Expand All + Selective Curation */}
           {pullSummary && (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-              {/* Preview Toolbar */}
               <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-3">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
                       <Sparkles className="w-4 h-4 text-emerald-600" />
                       <span>
-                        Langkah 2 &amp; 3: Pilah SPK &amp; Item Barang (Default Kosong, Pilih Manual)
+                        Langkah 2 &amp; 3: Lihat Isi &amp; Pilah SPK ({pullSummary.periodLabel})
                       </span>
                     </h2>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Ditarik {pullSummary.totalRows.toLocaleString("id-ID")} baris ({pullSummary.pagesFetched} halaman, {pullSummary.elapsedMs} ms) |{" "}
+                      Ditemukan {pullSummary.totalRows.toLocaleString("id-ID")} baris ({pullSummary.pagesFetched} halaman, {pullSummary.elapsedMs} ms) |{" "}
                       <strong className="text-emerald-700">{previewCounts.newSpks} SPK Baru</strong> |{" "}
                       <strong className="text-slate-600">{previewCounts.dupSpks} Duplikat Terkunci</strong>
                       {pullSummary.hasMore && (
                         <span className="ml-2 text-amber-700 font-bold">
-                          (Masih ada halaman lanjutan — persempit rentang tanggal atau naikkan after_no ke {pullSummary.lastNo})
+                          (Masih ada data lanjutan — pilih bulan/tanggal lebih sempit bila perlu)
                         </span>
                       )}
                     </p>
                   </div>
 
-                  {/* Filter pills inside preview */}
                   <div className="flex flex-wrap items-center gap-1.5 bg-slate-200/70 p-1 rounded-xl text-xs font-bold">
                     <button
                       type="button"
@@ -1365,13 +1552,13 @@ export default function ApiBridgeAdminView({
                   </div>
                 </div>
 
-                {/* Search + Quick Curation Helpers */}
+                {/* Search + Bulk Actions */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div className="relative flex-1 max-w-md">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
                     <input
                       type="text"
-                      placeholder="Cari nomor SPK, nama kapal, vendor, atau nama barang..."
+                      placeholder="Cari SPK, kapal, vendor, atau nama barang di pratinjau..."
                       value={previewSearch}
                       onChange={(e) => setPreviewSearch(e.target.value)}
                       className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -1381,10 +1568,17 @@ export default function ApiBridgeAdminView({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={handleSelectVisibleNewSpks}
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer"
+                      onClick={handleToggleExpandAll}
+                      className="px-3 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-bold text-indigo-800 cursor-pointer"
                     >
-                      Pilih Semua yang Tampil
+                      {allVisibleExpanded ? "Tutup Semua Isi" : "Buka Semua Isi"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSelectVisibleNewSpks}
+                      className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-bold text-emerald-800 cursor-pointer"
+                    >
+                      Pilih Semua SPK Baru
                     </button>
                     <button
                       type="button"
@@ -1399,24 +1593,23 @@ export default function ApiBridgeAdminView({
                       className="px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[11px] font-bold text-amber-900 flex items-center gap-1 cursor-pointer"
                     >
                       <Wrench className="w-3 h-3" />
-                      <span>Lepas Centang Baris Jasa</span>
+                      <span>Lepas Baris Jasa</span>
                     </button>
                   </div>
                 </div>
               </div>
 
-              {/* SPK Preview List */}
               {filteredPreviewSpks.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-500">
                   {previewFilterTab === "NEW"
-                    ? "Semua SPK dari hasil tarikan ini sudah terdaftar di TUG 5 (tidak ada SPK baru)."
+                    ? "Semua SPK pada periode ini sudah terdaftar di TUG 5 (tidak ada SPK baru)."
                     : "Tidak ada SPK yang cocok dengan pencarian Anda."}
                 </div>
               ) : (
-                <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
+                <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
                   {filteredPreviewSpks.map((spk) => {
                     const isChecked = !spk.is_duplicate && Boolean(selectedPreviewSpks[spk.spk_number]);
-                    const isExpanded = expandedPreviewSpk === spk.spk_number;
+                    const isExpanded = Boolean(expandedSpkSet[spk.spk_number]);
                     const keptItemCount = spk.items.filter(
                       (_, idx) => !excludedItemKeys[`${spk.spk_number}::${idx}`]
                     ).length;
@@ -1446,7 +1639,7 @@ export default function ApiBridgeAdminView({
                               }
                               className="w-4 h-4 mt-0.5 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
                             />
-                            <div className="space-y-0.5 flex-1">
+                            <div className="space-y-1 flex-1">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="text-xs font-black font-mono text-slate-900">
                                   {spk.spk_number}
@@ -1460,6 +1653,11 @@ export default function ApiBridgeAdminView({
                                 <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-mono font-bold">
                                   {keptItemCount}/{spk.item_count} item
                                 </span>
+                                {spk.total_value > 0 && (
+                                  <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200/70 text-[10px] font-mono font-bold">
+                                    Rp {Math.round(spk.total_value).toLocaleString("id-ID")}
+                                  </span>
+                                )}
                                 {spk.service_item_count > 0 && (
                                   <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-mono font-bold">
                                     {spk.service_item_count} baris jasa
@@ -1480,10 +1678,10 @@ export default function ApiBridgeAdminView({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             {spk.is_duplicate ? (
                               <span className="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-mono font-bold">
-                                SUDAH ADA DI TUG 5 (TERKUNCI)
+                                SUDAH ADA DI TUG 5
                               </span>
                             ) : (
                               <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-mono font-bold">
@@ -1492,12 +1690,23 @@ export default function ApiBridgeAdminView({
                             )}
                             <button
                               type="button"
+                              onClick={() => setViewModalSpkNumber(spk.spk_number)}
+                              className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>View Isi</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() =>
-                                setExpandedPreviewSpk(isExpanded ? null : spk.spk_number)
+                                setExpandedSpkSet((prev) => ({
+                                  ...prev,
+                                  [spk.spk_number]: !prev[spk.spk_number]
+                                }))
                               }
                               className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-bold text-slate-600 flex items-center gap-1 cursor-pointer"
                             >
-                              <span>Pilah Item</span>
+                              <span>{isExpanded ? "Tutup" : "Rincian"}</span>
                               {isExpanded ? (
                                 <ChevronUp className="w-3.5 h-3.5" />
                               ) : (
@@ -1507,7 +1716,7 @@ export default function ApiBridgeAdminView({
                           </div>
                         </div>
 
-                        {/* Per-item curation table inside SPK */}
+                        {/* Inline Item Table */}
                         {isExpanded && (
                           <div className="mt-3 ml-7 overflow-x-auto rounded-xl border border-slate-200">
                             <table className="w-full text-left text-[11px]">
@@ -1519,6 +1728,7 @@ export default function ApiBridgeAdminView({
                                   <th className="px-3 py-1.5 text-right">Qty</th>
                                   <th className="px-3 py-1.5">Satuan</th>
                                   <th className="px-3 py-1.5 text-right">Harga Satuan</th>
+                                  <th className="px-3 py-1.5">Tgl Terima / GR</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100 bg-white">
@@ -1564,6 +1774,10 @@ export default function ApiBridgeAdminView({
                                       <td className="px-3 py-1.5 text-right font-mono text-slate-600">
                                         Rp {(it.unit_price || 0).toLocaleString("id-ID")}
                                       </td>
+                                      <td className="px-3 py-1.5 font-mono text-[10px] text-slate-500">
+                                        {it.received_date || "-"}
+                                        {it.receipt ? ` (${it.receipt})` : ""}
+                                      </td>
                                     </tr>
                                   );
                                 })}
@@ -1577,14 +1791,14 @@ export default function ApiBridgeAdminView({
                 </div>
               )}
 
-              {/* STEP 4: Action Bar Publish ONLY Selected SPKs to TUG 5 */}
+              {/* STEP 4: Sticky Publish Action Bar */}
               <div className="p-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-0.5">
                   <div className="text-xs font-black font-mono text-emerald-300">
-                    Langkah 4: Terbitkan Hanya Pilihan Anda ke TUG 5
+                    Langkah 4: Tarik Hanya SPK Terpilih ke TUG 5
                   </div>
                   <div className="text-[11px] text-slate-300">
-                    Terpilih <strong>{previewCounts.selectedSpksCount} SPK</strong> ({previewCounts.selectedItemsCount} item barang) — sistem akan melakukan cek ulang anti duplikat langsung ke Supabase sebelum menyimpan.
+                    Terpilih <strong>{previewCounts.selectedSpksCount} SPK</strong> ({previewCounts.selectedItemsCount} item barang). Cek ulang anti duplikat langsung ke Supabase dijalankan sebelum menyimpan.
                   </div>
                 </div>
                 <button
@@ -1607,7 +1821,7 @@ export default function ApiBridgeAdminView({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 2: KOTAK MASUK WEBHOOK (JIKA WEBSITE LAIN MENEMBAK POST)          */}
+      {/* TAB 2: KOTAK MASUK WEBHOOK                                            */}
       {/* ===================================================================== */}
       {activeSubTab === "inbox" && (
         <div className="space-y-4">
@@ -1617,7 +1831,7 @@ export default function ApiBridgeAdminView({
                 Kotak Masuk Webhook (Jalur POST Opsional)
               </h2>
               <p className="text-xs text-slate-500">
-                Menampung data jika ada sistem eksternal lain yang menembak HTTP POST ke{" "}
+                Menampung kiriman apabila ada sistem lain yang menembak HTTP POST ke{" "}
                 <code className="font-mono bg-slate-100 px-1 rounded">/api/integrations/det-spk</code>.
               </p>
             </div>
@@ -1652,7 +1866,7 @@ export default function ApiBridgeAdminView({
                 Belum ada kiriman di Kotak Masuk Webhook
               </div>
               <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Untuk menarik data langsung dari API <code className="font-mono">det_spk.php</code>, gunakan tab utama <strong>Tarik &amp; Pilah SMS</strong>.
+                Untuk melihat dan menarik data langsung dari API <code className="font-mono">det_spk.php</code>, gunakan tab utama <strong>Tarik &amp; Pilah det_spk</strong>.
               </p>
             </div>
           ) : (
@@ -1809,7 +2023,7 @@ export default function ApiBridgeAdminView({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 3: PENGATURAN WATERMARK, WEBHOOK & REFERENSI KODE KAPAL           */}
+      {/* TAB 3: PENGATURAN & REFERENSI KODE KAPAL                              */}
       {/* ===================================================================== */}
       {activeSubTab === "config" && (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
@@ -1961,7 +2175,7 @@ export default function ApiBridgeAdminView({
       )}
 
       {/* ===================================================================== */}
-      {/* TAB 4: RIWAYAT LOG SINKRONISASI                                       */}
+      {/* TAB 4: RIWAYAT LOG API                                                */}
       {/* ===================================================================== */}
       {activeSubTab === "logs" && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
@@ -2028,6 +2242,218 @@ export default function ApiBridgeAdminView({
               </table>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL VIEW DETAIL ISI SPK (SEBELUM MENENTUKAN PILIHAN TARIK KE TUG 5) */}
+      {/* ===================================================================== */}
+      {modalSpk && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setViewModalSpkNumber(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-start justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-mono font-black px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/30">
+                    VIEW ISI SPK
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                      modalSpk.is_duplicate
+                        ? "bg-slate-700 text-slate-300"
+                        : "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30"
+                    }`}
+                  >
+                    {modalSpk.is_duplicate
+                      ? "SUDAH ADA DI TUG 5 (TERKUNCI)"
+                      : "SPK BARU SIAP DIPILIH"}
+                  </span>
+                </div>
+                <h3 className="text-base font-black font-mono flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-amber-400" />
+                  <span>{modalSpk.spk_number}</span>
+                </h3>
+                {modalSpk.title_spk && (
+                  <p className="text-xs text-slate-300">{modalSpk.title_spk}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewModalSpkNumber(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* SPK Metadata Summary */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-slate-50 border-b border-slate-200 text-xs">
+              <div className="bg-white rounded-xl border border-slate-200 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-400 flex items-center gap-1">
+                  <Ship className="w-3 h-3 text-blue-600" />
+                  <span>Kapal</span>
+                </div>
+                <div className="font-bold text-slate-900 mt-0.5">{modalSpk.vessel_name}</div>
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-400 flex items-center gap-1">
+                  <Calendar className="w-3 h-3 text-indigo-600" />
+                  <span>Tanggal SPK</span>
+                </div>
+                <div className="font-mono font-bold text-slate-900 mt-0.5">
+                  {modalSpk.request_date}
+                </div>
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-400 flex items-center gap-1">
+                  <Building2 className="w-3 h-3 text-emerald-600" />
+                  <span>Vendor / Rekanan</span>
+                </div>
+                <div className="font-bold text-slate-900 mt-0.5 truncate">
+                  {modalSpk.vendor_name || "-"}
+                </div>
+              </div>
+              <div className="bg-white rounded-xl border border-slate-200 p-2.5">
+                <div className="text-[10px] font-mono uppercase text-slate-400">
+                  Total Estimasi Nilai
+                </div>
+                <div className="font-mono font-black text-sky-700 mt-0.5">
+                  Rp {Math.round(modalSpk.total_value || 0).toLocaleString("id-ID")}
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Item Table */}
+            <div className="flex-1 overflow-y-auto p-4">
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-100 text-slate-600 font-mono text-[10px] uppercase">
+                    <tr>
+                      <th className="px-3 py-2 text-center w-10">Ambil</th>
+                      <th className="px-3 py-2">No</th>
+                      <th className="px-3 py-2">Uraian Barang / Suku Cadang</th>
+                      <th className="px-3 py-2">Part No</th>
+                      <th className="px-3 py-2 text-right">Qty</th>
+                      <th className="px-3 py-2">Satuan</th>
+                      <th className="px-3 py-2 text-right">Harga Satuan</th>
+                      <th className="px-3 py-2 text-right">Subtotal</th>
+                      <th className="px-3 py-2">Tgl Terima / GR</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {modalSpk.items.map((it, idx) => {
+                      const itemKey = `${modalSpk.spk_number}::${idx}`;
+                      const included = !excludedItemKeys[itemKey];
+                      return (
+                        <tr
+                          key={idx}
+                          className={!included ? "bg-slate-50 opacity-50 line-through" : ""}
+                        >
+                          <td className="px-3 py-2 text-center">
+                            <input
+                              type="checkbox"
+                              disabled={modalSpk.is_duplicate}
+                              checked={included}
+                              onChange={(e) =>
+                                setExcludedItemKeys((prev) => ({
+                                  ...prev,
+                                  [itemKey]: !e.target.checked
+                                }))
+                              }
+                              className="w-4 h-4 accent-emerald-600 cursor-pointer"
+                            />
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-400">
+                            {it.row_no || idx + 1}
+                          </td>
+                          <td className="px-3 py-2 font-semibold text-slate-800">
+                            <span>{it.spare_part_name}</span>
+                            {it.is_service_item && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-mono text-[9px] font-bold">
+                                JASA
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-500">
+                            {it.part_number}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-bold">
+                            {it.requested_qty}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-slate-600">{it.unit}</td>
+                          <td className="px-3 py-2 text-right font-mono text-slate-600">
+                            Rp {(it.unit_price || 0).toLocaleString("id-ID")}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-semibold text-slate-800">
+                            Rp {Math.round(it.subtotal || 0).toLocaleString("id-ID")}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[10px] text-slate-500">
+                            {it.received_date || "-"}
+                            {it.receipt ? ` (${it.receipt})` : ""}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Modal Footer Actions */}
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-slate-600">
+                {modalSpk.receipt_numbers && modalSpk.receipt_numbers.length > 0 && (
+                  <span>
+                    GR / Receipt:{" "}
+                    <strong className="font-mono">{modalSpk.receipt_numbers.join(", ")}</strong>
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setViewModalSpkNumber(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Tutup
+                </button>
+                {!modalSpk.is_duplicate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const alreadySelected = Boolean(
+                        selectedPreviewSpks[modalSpk.spk_number]
+                      );
+                      setSelectedPreviewSpks((prev) => ({
+                        ...prev,
+                        [modalSpk.spk_number]: !alreadySelected
+                      }));
+                      setViewModalSpkNumber(null);
+                    }}
+                    className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer ${
+                      selectedPreviewSpks[modalSpk.spk_number]
+                        ? "bg-rose-600 hover:bg-rose-700 text-white"
+                        : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>
+                      {selectedPreviewSpks[modalSpk.spk_number]
+                        ? "Batalkan Pilihan SPK Ini"
+                        : "Pilih SPK Ini untuk Ditarik ke TUG 5"}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
