@@ -882,7 +882,7 @@ export default function ApiBridgeAdminView({
         new_spks: safeToInsert.length,
         duplicate_spks: blockedLateDups.length,
         max_no: nextWatermark,
-        message: `Super Admin menerbitkan ${safeToInsert.length} SPK terpilih (${totalInsertedItems} item) ke TUG 5: ${newMRs[0]?.tug5_number} s.d. ${newMRs[newMRs.length - 1]?.tug5_number}.`,
+        message: `${currentUser.name || currentUser.username} menerbitkan ${safeToInsert.length} SPK terpilih (${totalInsertedItems} item) ke TUG 5: ${newMRs[0]?.tug5_number} s.d. ${newMRs[newMRs.length - 1]?.tug5_number}.`,
         operator: currentUser.name || currentUser.username
       });
 
@@ -1034,7 +1034,7 @@ export default function ApiBridgeAdminView({
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-black uppercase tracking-wider bg-indigo-500/20 text-indigo-300 border border-indigo-400/30">
                 <ShieldCheck className="w-3 h-3" />
-                Khusus Super Admin
+                Super Admin &amp; Aldi Hidayat
               </span>
               <span
                 className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold uppercase ${

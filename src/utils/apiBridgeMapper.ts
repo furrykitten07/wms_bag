@@ -3,7 +3,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { MaterialRequest, MaterialRequestItem } from "../types.js";
+import { MaterialRequest, MaterialRequestItem, User, UserRole } from "../types.js";
+
+export function canAccessApiBridge(user: User | null | undefined): boolean {
+  if (!user) return false;
+  const username = (user.username || "").trim().toLowerCase();
+  const name = (user.name || "").trim().toLowerCase();
+  const email = (user.email || "").trim().toLowerCase();
+
+  if (user.role === UserRole.SUPER_ADMIN || username === "superadmin") {
+    return true;
+  }
+
+  return (
+    username === "aldi" ||
+    username === "aldi.hidayat" ||
+    username === "aldihidayat" ||
+    name.includes("aldi hidayat") ||
+    email === "aldi.hidayat@maritime-logistics.com"
+  );
+}
 
 export interface DetSpkParentInfo {
   uid?: string;

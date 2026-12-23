@@ -67,6 +67,7 @@ import LogoutConfirmModal from "./components/LogoutConfirmModal.js";
 import ErrorBoundary from "./components/ErrorBoundary.js";
 import { CriticalSparePart } from "./types.js";
 import { loadCriticalSpareParts } from "./utils/criticalSpareParts.js";
+import { canAccessApiBridge } from "./utils/apiBridgeMapper.js";
 
 import { AlertCircle, RefreshCw, Layers, Wrench } from "lucide-react";
 
@@ -207,6 +208,8 @@ export default function App() {
       (currentUser.username && currentUser.username.toLowerCase() === "superadmin")
     )
   );
+
+  const hasApiBridgeAccess = canAccessApiBridge(currentUser);
 
   const isViewer = Boolean(
     currentUser && (
@@ -1750,8 +1753,8 @@ export default function App() {
             <DeliverySimulation3DView />
           )}
 
-          {/* Jembatan API Eksternal ke TUG 5 (Super Admin only) */}
-          {currentTab === "api-bridge" && isSuperAdmin && currentUser && (
+          {/* Jembatan API Eksternal ke TUG 5 (Super Admin & Aldi Hidayat) */}
+          {currentTab === "api-bridge" && hasApiBridgeAccess && currentUser && (
             <ApiBridgeAdminView
               currentUser={currentUser}
               materialRequests={materialRequests}

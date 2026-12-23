@@ -30,6 +30,7 @@ import {
   Link2
 } from "lucide-react";
 import { UserRole, User } from "../types.js";
+import { canAccessApiBridge } from "../utils/apiBridgeMapper.js";
 
 interface SidebarProps {
   currentTab: string;
@@ -51,6 +52,10 @@ export default function Sidebar({
   isMaintenanceActive
 }: SidebarProps) {
   const isViewer = currentUser?.role === UserRole.VIEWER || currentUser?.username?.toLowerCase() === "viewer";
+  const isSuperAdmin =
+    currentUser?.role === UserRole.SUPER_ADMIN ||
+    currentUser?.username?.toLowerCase() === "superadmin";
+  const hasApiBridgeAccess = canAccessApiBridge(currentUser);
   return (
     <nav className="w-72 bg-slate-100 border-r border-slate-200 flex flex-col shrink-0 text-slate-750 font-sans selection:bg-blue-100 select-none">
       
@@ -343,29 +348,33 @@ export default function Sidebar({
           </div>
         )}
 
-        {/* Khusus Role Super Admin: Login & Activity Logs & Mode Maintenance */}
-        {(currentUser?.role === UserRole.SUPER_ADMIN || currentUser?.username?.toLowerCase() === "superadmin") && (
+        {/* Akses Jembatan API TUG 5: Super Admin & Aldi Hidayat */}
+        {hasApiBridgeAccess && (
+          <button
+            onClick={() => setCurrentTab("api-bridge")}
+            className={`flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold tracking-tight transition-all duration-150 cursor-pointer ${
+              currentTab === "api-bridge"
+                ? "bg-indigo-600 text-white border border-indigo-700 shadow-xs font-bold"
+                : "text-indigo-800 bg-indigo-50/70 hover:bg-indigo-100/80 border border-indigo-200/70"
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Link2 className={`w-4 h-4 ${currentTab === "api-bridge" ? "text-white" : "text-indigo-600"} shrink-0`} />
+              <span>Jembatan API TUG 5</span>
+            </div>
+            <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono font-black uppercase ${
+              currentTab === "api-bridge"
+                ? "bg-white/20 text-white"
+                : "bg-indigo-600 text-white"
+            }`}>
+              API
+            </span>
+          </button>
+        )}
+
+        {/* Khusus Role Super Admin: Simulasi 3D, Critical Spare Parts, Login & Activity Logs & Mode Maintenance */}
+        {isSuperAdmin && (
           <>
-            <button
-              onClick={() => setCurrentTab("api-bridge")}
-              className={`flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold tracking-tight transition-all duration-150 cursor-pointer ${
-                currentTab === "api-bridge"
-                  ? "bg-indigo-600 text-white border border-indigo-700 shadow-xs font-bold"
-                  : "text-indigo-800 bg-indigo-50/70 hover:bg-indigo-100/80 border border-indigo-200/70"
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <Link2 className={`w-4 h-4 ${currentTab === "api-bridge" ? "text-white" : "text-indigo-600"} shrink-0`} />
-                <span>Jembatan API TUG 5</span>
-              </div>
-              <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono font-black uppercase ${
-                currentTab === "api-bridge"
-                  ? "bg-white/20 text-white"
-                  : "bg-indigo-600 text-white"
-              }`}>
-                API
-              </span>
-            </button>
 
             <button
               onClick={() => setCurrentTab("delivery-3d")}
