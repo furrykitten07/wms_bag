@@ -27,7 +27,8 @@ import {
   Warehouse,
   Eye,
   Box,
-  Link2
+  Link2,
+  Radar
 } from "lucide-react";
 import { UserRole, User } from "../types.js";
 import { canAccessApiBridge } from "../utils/apiBridgeMapper.js";
@@ -372,9 +373,25 @@ export default function Sidebar({
           </button>
         )}
 
-        {/* Khusus Role Super Admin: Simulasi 3D, Critical Spare Parts, Login & Activity Logs & Mode Maintenance */}
+        {/* Khusus Role Super Admin: Command Center, Simulasi 3D, Critical Spare Parts, Login & Activity Logs & Mode Maintenance */}
         {isSuperAdmin && (
           <>
+            <button
+              onClick={() => setCurrentTab("command-center")}
+              className={`flex items-center justify-between px-3 py-2.5 rounded-md text-xs font-semibold tracking-tight transition-all duration-150 cursor-pointer ${
+                currentTab === "command-center"
+                  ? "bg-slate-900 text-emerald-300 border border-slate-800 shadow-xs font-bold"
+                  : "text-slate-800 bg-emerald-50/80 hover:bg-emerald-100/80 border border-emerald-200/80"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <Radar className={`w-4 h-4 ${currentTab === "command-center" ? "text-emerald-400" : "text-emerald-600"} shrink-0`} />
+                <span>Command Center</span>
+              </div>
+              <span className="bg-emerald-600 text-white px-1.5 py-0.5 rounded text-[8.5px] font-mono font-black uppercase">
+                ALL
+              </span>
+            </button>
 
             <button
               onClick={() => setCurrentTab("delivery-3d")}

@@ -62,6 +62,7 @@ import LoginAndLogsView from "./components/LoginAndLogsView.js";
 import CriticalSparePartsAdminView from "./components/CriticalSparePartsAdminView.js";
 import DeliverySimulation3DView from "./components/DeliverySimulation3DView.js";
 import ApiBridgeAdminView from "./components/ApiBridgeAdminView.js";
+import SuperAdminCommandCenterView from "./components/SuperAdminCommandCenterView.js";
 import SessionTimeoutManager from "./components/SessionTimeoutManager.js";
 import LogoutConfirmModal from "./components/LogoutConfirmModal.js";
 import ErrorBoundary from "./components/ErrorBoundary.js";
@@ -1751,6 +1752,24 @@ export default function App() {
           {/* Simulasi 3D Pengiriman Gudang ke Kapal (Super Admin only, Standalone) */}
           {currentTab === "delivery-3d" && isSuperAdmin && (
             <DeliverySimulation3DView />
+          )}
+
+          {/* Command Center - Monitoring Menyeluruh WMS (Khusus Super Admin) */}
+          {currentTab === "command-center" && isSuperAdmin && currentUser && (
+            <SuperAdminCommandCenterView
+              currentUser={currentUser}
+              users={simulatedUsers}
+              parts={parts}
+              vessels={vessels}
+              receivingList={receivingList}
+              dispatchList={dispatchList}
+              materialRequests={materialRequests}
+              materialRequestsTUG6={materialRequestsTUG6}
+              materialReturns={materialReturns}
+              maintenanceConfig={maintenanceConfig}
+              onNavigateTab={setCurrentTab}
+              onRefresh={syncAllTables}
+            />
           )}
 
           {/* BRIDGE API: TUG 5 & Inbound Receiving (Super Admin & Aldi Hidayat) */}
