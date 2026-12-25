@@ -348,7 +348,7 @@ export default function Sidebar({
           </div>
         )}
 
-        {/* Akses Jembatan API TUG 5: Super Admin & Aldi Hidayat */}
+        {/* Akses BRIDGE API: Super Admin & Aldi Hidayat */}
         {hasApiBridgeAccess && (
           <button
             onClick={() => setCurrentTab("api-bridge")}
@@ -360,7 +360,7 @@ export default function Sidebar({
           >
             <div className="flex items-center gap-2.5">
               <Link2 className={`w-4 h-4 ${currentTab === "api-bridge" ? "text-white" : "text-indigo-600"} shrink-0`} />
-              <span>Jembatan API TUG 5</span>
+              <span>BRIDGE API</span>
             </div>
             <span className={`px-1.5 py-0.5 rounded text-[8.5px] font-mono font-black uppercase ${
               currentTab === "api-bridge"

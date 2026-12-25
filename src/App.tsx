@@ -1753,11 +1753,14 @@ export default function App() {
             <DeliverySimulation3DView />
           )}
 
-          {/* Jembatan API Eksternal ke TUG 5 (Super Admin & Aldi Hidayat) */}
+          {/* BRIDGE API: TUG 5 & Inbound Receiving (Super Admin & Aldi Hidayat) */}
           {currentTab === "api-bridge" && hasApiBridgeAccess && currentUser && (
             <ApiBridgeAdminView
               currentUser={currentUser}
               materialRequests={materialRequests}
+              receivingList={receivingList}
+              onAddReceiving={handleAddReceiving}
+              onNavigateTab={setCurrentTab}
               onRefresh={syncAllTables}
             />
           )}

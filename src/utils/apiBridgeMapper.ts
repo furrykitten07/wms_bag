@@ -3,7 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { MaterialRequest, MaterialRequestItem, User, UserRole } from "../types.js";
+import {
+  InboundReceiving,
+  MaterialRequest,
+  MaterialRequestItem,
+  ReceivingStatus,
+  User,
+  UserRole
+} from "../types.js";
 
 export function canAccessApiBridge(user: User | null | undefined): boolean {
   if (!user) return false;
@@ -551,4 +558,224 @@ export function getMaxTug5SeqNumber(
     }
   }
   return maxSeq;
+}
+
+export type ReceivingProgressStatus = "NOT_RECEIVED" | "PARTIAL" | "COMPLETE";
+
+export interface ReceivingItemProgress {
+  qty_spk: number;
+  qty_already_received: number;
+  qty_remaining: number;
+  is_complete: boolean;
+}
+
+export interface SpkReceivingProgress {
+  status: ReceivingProgressStatus;
+  total_spk_qty: number;
+  total_received_qty: number;
+  total_remaining_qty: number;
+  receiving_doc_count: number;
+  pending_doc_count: number;
+  next_batch_number: number;
+  item_progress: ReceivingItemProgress[];
+}
+
+function normMatchText(val: unknown): string {
+  return String(val ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+function isUsablePartNumber(pn: unknown): boolean {
+  const s = normMatchText(pn);
+  return Boolean(s && s !== "-" && s !== "pn-generic" && s !== "null" && s !== "n/a");
+}
+
+export function computeSpkReceivingProgress(
+  spk: StagedSpkPreview,
+  receivingList: InboundReceiving[]
+): SpkReceivingProgress {
+  const spkUpper = spk.spk_number.trim().toUpperCase();
+
+  const matchedDocs = (receivingList || []).filter((rec) => {
+    if (!rec) return false;
+    const statusNorm = normMatchText(rec.status);
+    if (statusNorm.includes("full reject") || statusNorm === "rejected") {
+      return false;
+    }
+    const recSpk = String(rec.spk_number || "").trim().toUpperCase();
+    const recPo = String(rec.purchase_order_num || "").trim().toUpperCase();
+    return recSpk === spkUpper || recPo === spkUpper;
+  });
+
+  const pendingDocCount = matchedDocs.filter(
+    (d) => normMatchText(d.status) === "pending"
+  ).length;
+
+  // Pool all received items from matched docs so each incoming item row is attributed accurately
+  type PoolEntry = {
+    bridgeItemKey: string;
+    partNumber: string;
+    partName: string;
+    qty: number;
+    consumed: boolean;
+  };
+  const receivedPool: PoolEntry[] = [];
+
+  for (const doc of matchedDocs) {
+    const docItems = Array.isArray(doc.items) ? doc.items : [];
+    for (const it of docItems) {
+      if (!it) continue;
+      const qtyVal = Number(
+        it.qty_received ?? it.qty_ordered ?? it.qty ?? it.quantity ?? 0
+      );
+      if (qtyVal <= 0) continue;
+      receivedPool.push({
+        bridgeItemKey: String((it as Record<string, unknown>).bridge_item_key || "").trim(),
+        partNumber: normMatchText(it.part_number),
+        partName: normMatchText(it.spare_part_name || it.part_name),
+        qty: qtyVal,
+        consumed: false
+      });
+    }
+  }
+
+  let totalSpkQty = 0;
+  let totalReceivedQty = 0;
+  let totalRemainingQty = 0;
+
+  const itemProgress: ReceivingItemProgress[] = spk.items.map((spkItem, idx) => {
+    const qtySpk = Math.max(0, Number(spkItem.requested_qty) || 0);
+    const expectedKey = `${spk.spk_number}::${idx}`;
+    const spkPn = normMatchText(spkItem.part_number);
+    const spkName = normMatchText(spkItem.spare_part_name);
+    const hasPn = isUsablePartNumber(spkItem.part_number);
+
+    let already = 0;
+    for (const entry of receivedPool) {
+      if (entry.consumed) continue;
+      const keyMatch = Boolean(entry.bridgeItemKey && entry.bridgeItemKey === expectedKey);
+      const pnMatch = Boolean(!entry.bridgeItemKey && hasPn && entry.partNumber === spkPn);
+      const nameMatch = Boolean(!entry.bridgeItemKey && !hasPn && spkName && entry.partName === spkName);
+      const fallbackNameMatch = Boolean(
+        !entry.bridgeItemKey && hasPn && spkName && entry.partName === spkName
+      );
+
+      if (keyMatch || pnMatch || nameMatch || fallbackNameMatch) {
+        already += entry.qty;
+        entry.consumed = true;
+      }
+    }
+
+    const cappedReceived = Math.min(qtySpk, already);
+    const remaining = Math.max(0, qtySpk - already);
+    totalSpkQty += qtySpk;
+    totalReceivedQty += cappedReceived;
+    totalRemainingQty += remaining;
+
+    return {
+      qty_spk: qtySpk,
+      qty_already_received: already,
+      qty_remaining: remaining,
+      is_complete: qtySpk > 0 ? remaining <= 0 : already > 0
+    };
+  });
+
+  let status: ReceivingProgressStatus = "NOT_RECEIVED";
+  if (totalReceivedQty > 0 && totalRemainingQty <= 0) {
+    status = "COMPLETE";
+  } else if (totalReceivedQty > 0 && totalRemainingQty > 0) {
+    status = "PARTIAL";
+  }
+
+  return {
+    status,
+    total_spk_qty: totalSpkQty,
+    total_received_qty: totalReceivedQty,
+    total_remaining_qty: totalRemainingQty,
+    receiving_doc_count: matchedDocs.length,
+    pending_doc_count: pendingDocCount,
+    next_batch_number: matchedDocs.length + 1,
+    item_progress: itemProgress
+  };
+}
+
+export interface ReceivingInboundItemInput {
+  itemIndex: number;
+  item: StagedSpkItemPreview;
+  qtyNow: number;
+}
+
+export function buildInboundReceivingPayloadFromStagedSpk(
+  spk: StagedSpkPreview,
+  selectedItems: ReceivingInboundItemInput[],
+  options: {
+    operatorName: string;
+    batchNumber: number;
+    isPartialBatch: boolean;
+    customDeliveryNote?: string;
+    receivedDate?: string;
+  }
+): Partial<InboundReceiving> {
+  const today = options.receivedDate || new Date().toISOString().split("T")[0];
+  const compactDate = today.replace(/-/g, "");
+  const stamp = Date.now();
+  const baseReceipt =
+    options.customDeliveryNote?.trim() ||
+    (spk.receipt_numbers && spk.receipt_numbers[0]) ||
+    `DN-API-${compactDate}-${String(stamp).slice(-4)}`;
+  const deliveryNote =
+    options.batchNumber > 1 && !options.customDeliveryNote?.trim()
+      ? `${baseReceipt}-T${options.batchNumber}`
+      : baseReceipt;
+
+  const batchLabel = options.isPartialBatch
+    ? `Tahap ${options.batchNumber} (Parsial)`
+    : options.batchNumber > 1
+    ? `Tahap ${options.batchNumber} (Pelunasan)`
+    : "Tahap 1 (Penuh)";
+
+  const recItems = selectedItems
+    .filter((entry) => entry.qtyNow > 0)
+    .map((entry, idx) => {
+      const { item, itemIndex, qtyNow } = entry;
+      const isItemPartial = qtyNow < item.requested_qty;
+      return {
+        spare_part_id: `temp-bridge-${stamp}-${idx + 1}`,
+        spare_part_name: item.spare_part_name,
+        part_name: item.spare_part_name,
+        part_number: item.part_number,
+        unit: item.unit || "PCS",
+        // qty_ordered reflects this delivery note batch so physical QC verifies against actual batch arrival
+        // while qty_spk preserves full original SPK order quantity for traceability
+        qty_ordered: qtyNow,
+        qty_spk: item.requested_qty,
+        qty_received: qtyNow,
+        qty_rejected: 0,
+        qc_status: "Pending" as const,
+        item_matched: "Sesuai",
+        vessel_name: spk.vessel_name,
+        keeper_notes: isItemPartial
+          ? `BRIDGE API ${batchLabel}: ${qtyNow} dari ${item.requested_qty} ${item.unit} SPK`
+          : `BRIDGE API ${batchLabel}`,
+        description: `Diimpor dari BRIDGE API SPK ${spk.spk_number}`,
+        bridge_item_key: `${spk.spk_number}::${itemIndex}`
+      };
+    });
+
+  return {
+    purchase_order_num: spk.spk_number,
+    spk_number: spk.spk_number,
+    delivery_note_num: deliveryNote,
+    vendor_id: "vnd-manual",
+    vendor_name: spk.vendor_name || "Vendor Logistik BAG",
+    vessel_name: spk.vessel_name,
+    received_date: today,
+    status: ReceivingStatus.PENDING,
+    received_by: options.operatorName,
+    created_by: options.operatorName,
+    keeper_notes: `Diimpor via BRIDGE API (${batchLabel}) | SPK: ${spk.spk_number} | Status Pending: wajib cek fisik barang & unggah foto bukti di menu Receiving.`,
+    items: recItems as InboundReceiving["items"]
+  };
 }

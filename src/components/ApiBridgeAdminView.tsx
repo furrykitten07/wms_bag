@@ -36,9 +36,13 @@ import {
   X,
   Ship,
   Building2,
-  FileText
+  FileText,
+  BookOpen,
+  Truck,
+  ArrowRight,
+  PackageCheck
 } from "lucide-react";
-import { MaterialRequest, User } from "../types.js";
+import { InboundReceiving, MaterialRequest, User } from "../types.js";
 import { supabase, isSupabaseConfigured } from "../supabaseClient.js";
 import {
   ApiBridgeConfig,
@@ -47,16 +51,27 @@ import {
   DEFAULT_API_BRIDGE_CONFIG,
   DetSpkRawRow,
   KAPAL_CODE_MAP,
+  ReceivingInboundItemInput,
+  SpkReceivingProgress,
   StagedSpkPreview,
+  buildInboundReceivingPayloadFromStagedSpk,
   buildMaterialRequestsFromStagedSpks,
+  computeSpkReceivingProgress,
   getMaxTug5SeqNumber,
   normalizeIncomingPayloadToRows,
   stageDetSpkRowsForTug5
 } from "../utils/apiBridgeMapper.js";
+import {
+  BRIDGE_API_MANUAL_FILENAME,
+  downloadBridgeApiManualPdf
+} from "../utils/bridgeApiManualPdf.js";
 
 interface ApiBridgeAdminViewProps {
   currentUser: User;
   materialRequests: MaterialRequest[];
+  receivingList: InboundReceiving[];
+  onAddReceiving: (rec: Partial<InboundReceiving>) => Promise<any>;
+  onNavigateTab?: (tab: string) => void;
   onRefresh: () => Promise<void> | void;
 }
 
@@ -206,9 +221,31 @@ async function fetchLiveSupabaseTug5State(): Promise<{
   return { existingSpks, maxSeq };
 }
 
+async function fetchLiveSupabaseReceivings(
+  fallback: InboundReceiving[]
+): Promise<InboundReceiving[]> {
+  if (!isSupabaseConfigured) return fallback || [];
+  try {
+    const { data, error } = await supabase
+      .from("inbound_receivings")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(2000);
+    if (!error && Array.isArray(data)) {
+      return data as InboundReceiving[];
+    }
+  } catch {
+    // fallback to current state
+  }
+  return fallback || [];
+}
+
 export default function ApiBridgeAdminView({
   currentUser,
   materialRequests,
+  receivingList,
+  onAddReceiving,
+  onNavigateTab,
   onRefresh
 }: ApiBridgeAdminViewProps) {
   const [activeSubTab, setActiveSubTab] = useState<
@@ -279,13 +316,22 @@ export default function ApiBridgeAdminView({
     fetchedAt: string;
   } | null>(null);
   const [previewSpks, setPreviewSpks] = useState<StagedSpkPreview[]>([]);
-  const [previewFilterTab, setPreviewFilterTab] = useState<"NEW" | "ALL" | "DUP">("NEW");
+  const [previewFilterTab, setPreviewFilterTab] = useState<"ALL" | "NEW" | "RECEIVING" | "DUP">("ALL");
   const [previewSearch, setPreviewSearch] = useState<string>("");
   const [selectedPreviewSpks, setSelectedPreviewSpks] = useState<Record<string, boolean>>({});
   const [excludedItemKeys, setExcludedItemKeys] = useState<Record<string, boolean>>({});
+  const [receivingQtyOverrides, setReceivingQtyOverrides] = useState<Record<string, number>>({});
+  const [deliveryNotesBySpk, setDeliveryNotesBySpk] = useState<Record<string, string>>({});
   const [expandedSpkSet, setExpandedSpkSet] = useState<Record<string, boolean>>({});
   const [viewModalSpkNumber, setViewModalSpkNumber] = useState<string | null>(null);
   const [publishingSelected, setPublishingSelected] = useState<boolean>(false);
+  const [publishingReceiving, setPublishingReceiving] = useState<boolean>(false);
+  const [isManualModalOpen, setIsManualModalOpen] = useState<boolean>(false);
+  const [lastCreatedReceivingBanner, setLastCreatedReceivingBanner] = useState<{
+    count: number;
+    spks: string[];
+    totalQty: number;
+  } | null>(null);
 
   // Webhook Inbox state
   const [selectedSpksByBatch, setSelectedSpksByBatch] = useState<
@@ -599,9 +645,11 @@ export default function ApiBridgeAdminView({
       setPreviewSpks(staged.spks);
       setSelectedPreviewSpks({});
       setExcludedItemKeys({});
+      setReceivingQtyOverrides({});
+      setDeliveryNotesBySpk({});
       setExpandedSpkSet({});
       setViewModalSpkNumber(null);
-      setPreviewFilterTab(staged.new_spk_count > 0 ? "NEW" : "ALL");
+      setPreviewFilterTab("ALL");
       setPullSummary({
         sourceMode: activeMode,
         periodLabel,
@@ -664,19 +712,50 @@ export default function ApiBridgeAdminView({
     }
   };
 
-  const annotatedPreviewSpks = useMemo(() => {
+  type AnnotatedSpkPreview = StagedSpkPreview & {
+    receiving_progress: SpkReceivingProgress;
+    is_fully_locked: boolean;
+  };
+
+  const annotatedPreviewSpks: AnnotatedSpkPreview[] = useMemo(() => {
     return previewSpks.map((spk) => {
       const liveDup =
         spk.is_duplicate || existingTug5SpkSet.has(spk.spk_number.trim().toUpperCase());
-      return { ...spk, is_duplicate: liveDup };
+      const receivingProgress = computeSpkReceivingProgress(spk, receivingList || []);
+      const isFullyLocked = liveDup && receivingProgress.status === "COMPLETE";
+      return {
+        ...spk,
+        is_duplicate: liveDup,
+        receiving_progress: receivingProgress,
+        is_fully_locked: isFullyLocked
+      };
     });
-  }, [previewSpks, existingTug5SpkSet]);
+  }, [previewSpks, existingTug5SpkSet, receivingList]);
+
+  const getEffectiveReceivingQty = (
+    spk: AnnotatedSpkPreview,
+    itemIndex: number
+  ): number => {
+    const prog = spk.receiving_progress.item_progress[itemIndex];
+    if (!prog || prog.is_complete || prog.qty_remaining <= 0) return 0;
+    const itemKey = `${spk.spk_number}::${itemIndex}`;
+    if (excludedItemKeys[itemKey]) return 0;
+    if (receivingQtyOverrides[itemKey] !== undefined) {
+      const raw = Number(receivingQtyOverrides[itemKey]);
+      if (!Number.isFinite(raw) || raw <= 0) return 0;
+      return Math.min(prog.qty_remaining, raw);
+    }
+    return prog.qty_remaining;
+  };
 
   const filteredPreviewSpks = useMemo(() => {
     const q = previewSearch.trim().toLowerCase();
     return annotatedPreviewSpks.filter((spk) => {
       if (previewFilterTab === "NEW" && spk.is_duplicate) return false;
-      if (previewFilterTab === "DUP" && !spk.is_duplicate) return false;
+      if (previewFilterTab === "RECEIVING" && spk.receiving_progress.status === "COMPLETE") {
+        return false;
+      }
+      if (previewFilterTab === "DUP" && !spk.is_fully_locked) return false;
       if (!q) return true;
       const inHeader =
         spk.spk_number.toLowerCase().includes(q) ||
@@ -694,28 +773,71 @@ export default function ApiBridgeAdminView({
 
   const previewCounts = useMemo(() => {
     let newSpks = 0;
-    let dupSpks = 0;
+    let readyReceivingSpks = 0;
+    let partialReceivingSpks = 0;
+    let fullyDoneSpks = 0;
     let selectedSpksCount = 0;
     let selectedItemsCount = 0;
+    let selectedReceivingSpksCount = 0;
+    let selectedReceivingItemsCount = 0;
+    let selectedReceivingTotalQty = 0;
 
     for (const spk of annotatedPreviewSpks) {
-      if (spk.is_duplicate) {
-        dupSpks += 1;
-        continue;
+      if (!spk.is_duplicate) newSpks += 1;
+      if (spk.receiving_progress.status !== "COMPLETE") {
+        readyReceivingSpks += 1;
+        if (spk.receiving_progress.status === "PARTIAL") partialReceivingSpks += 1;
       }
-      newSpks += 1;
+      if (spk.is_fully_locked) fullyDoneSpks += 1;
+
       if (selectedPreviewSpks[spk.spk_number]) {
-        const activeItems = spk.items.filter(
-          (_, idx) => !excludedItemKeys[`${spk.spk_number}::${idx}`]
-        );
-        if (activeItems.length > 0) {
-          selectedSpksCount += 1;
-          selectedItemsCount += activeItems.length;
+        if (!spk.is_duplicate) {
+          const activeItems = spk.items.filter(
+            (_, idx) => !excludedItemKeys[`${spk.spk_number}::${idx}`]
+          );
+          if (activeItems.length > 0) {
+            selectedSpksCount += 1;
+            selectedItemsCount += activeItems.length;
+          }
+        }
+        if (spk.receiving_progress.status !== "COMPLETE") {
+          let spkQtyNow = 0;
+          let spkItemNow = 0;
+          spk.items.forEach((_, idx) => {
+            const q = getEffectiveReceivingQty(spk, idx);
+            if (q > 0) {
+              spkQtyNow += q;
+              spkItemNow += 1;
+            }
+          });
+          if (spkItemNow > 0 && spkQtyNow > 0) {
+            selectedReceivingSpksCount += 1;
+            selectedReceivingItemsCount += spkItemNow;
+            selectedReceivingTotalQty += spkQtyNow;
+          }
         }
       }
     }
-    return { newSpks, dupSpks, selectedSpksCount, selectedItemsCount };
-  }, [annotatedPreviewSpks, selectedPreviewSpks, excludedItemKeys]);
+    return {
+      newSpks,
+      readyReceivingSpks,
+      partialReceivingSpks,
+      dupSpks: fullyDoneSpks,
+      selectedSpksCount,
+      selectedItemsCount,
+      selectedReceivingSpksCount,
+      selectedReceivingItemsCount,
+      selectedReceivingTotalQty
+    };
+  }, [annotatedPreviewSpks, selectedPreviewSpks, excludedItemKeys, receivingQtyOverrides]);
+
+  const pendingReceivingTotal = useMemo(
+    () =>
+      (receivingList || []).filter(
+        (r) => String(r?.status || "").trim().toLowerCase() === "pending"
+      ).length,
+    [receivingList]
+  );
 
   const allVisibleExpanded =
     filteredPreviewSpks.length > 0 &&
@@ -739,6 +861,16 @@ export default function ApiBridgeAdminView({
     setSelectedPreviewSpks(next);
   };
 
+  const handleSelectVisibleReceivingSpks = () => {
+    const next = { ...selectedPreviewSpks };
+    for (const spk of filteredPreviewSpks) {
+      if (spk.receiving_progress.status !== "COMPLETE") {
+        next[spk.spk_number] = true;
+      }
+    }
+    setSelectedPreviewSpks(next);
+  };
+
   const handleClearPreviewSelection = () => {
     setSelectedPreviewSpks({});
   };
@@ -747,7 +879,7 @@ export default function ApiBridgeAdminView({
     const next = { ...excludedItemKeys };
     let count = 0;
     for (const spk of annotatedPreviewSpks) {
-      if (spk.is_duplicate) continue;
+      if (spk.is_fully_locked) continue;
       spk.items.forEach((it, idx) => {
         if (it.is_service_item) {
           next[`${spk.spk_number}::${idx}`] = true;
@@ -759,7 +891,7 @@ export default function ApiBridgeAdminView({
     showToast(
       "info",
       count > 0
-        ? `${count} baris jasa otomatis dilepas centangnya agar hanya barang gudang yang masuk ke TUG 5.`
+        ? `${count} baris jasa otomatis dilepas centangnya agar hanya barang fisik gudang yang diproses.`
         : "Tidak ditemukan baris jasa pada pratinjau saat ini."
     );
   };
@@ -918,6 +1050,150 @@ export default function ApiBridgeAdminView({
     }
   };
 
+  // ===========================================================================
+  // STEP 4B: SEND SELECTED SPKs TO RECEIVING INBOUND (STATUS PENDING + PARTIAL)
+  // ===========================================================================
+  const handleSendSpksToReceiving = async (targetSpkNumbers?: string[]) => {
+    const targets = targetSpkNumbers
+      ? annotatedPreviewSpks.filter((s) => targetSpkNumbers.includes(s.spk_number))
+      : annotatedPreviewSpks.filter((s) => Boolean(selectedPreviewSpks[s.spk_number]));
+
+    if (targets.length === 0) {
+      showToast(
+        "info",
+        "Pilih minimal 1 SPK yang belum lengkap di Receiving terlebih dahulu."
+      );
+      return;
+    }
+
+    setPublishingReceiving(true);
+    try {
+      // 2-layer live verification against Supabase inbound_receivings before creating
+      const liveReceivings = await fetchLiveSupabaseReceivings(receivingList || []);
+      const operatorName = currentUser.name || currentUser.username || "Petugas Gudang";
+
+      const createdSpks: string[] = [];
+      const skippedCompleteSpks: string[] = [];
+      let totalCreatedItems = 0;
+      let totalCreatedQty = 0;
+
+      for (const spk of targets) {
+        const liveProgress = computeSpkReceivingProgress(spk, liveReceivings);
+        if (liveProgress.status === "COMPLETE") {
+          skippedCompleteSpks.push(spk.spk_number);
+          continue;
+        }
+
+        const inboundItems: ReceivingInboundItemInput[] = [];
+        let batchQtyTotal = 0;
+
+        spk.items.forEach((item, idx) => {
+          const itemKey = `${spk.spk_number}::${idx}`;
+          const liveItemProg = liveProgress.item_progress[idx];
+          if (!liveItemProg || liveItemProg.is_complete || liveItemProg.qty_remaining <= 0) {
+            return;
+          }
+          if (excludedItemKeys[itemKey]) return;
+
+          const desiredQty =
+            receivingQtyOverrides[itemKey] !== undefined
+              ? Math.max(0, Number(receivingQtyOverrides[itemKey]) || 0)
+              : liveItemProg.qty_remaining;
+          const safeQtyNow = Math.min(liveItemProg.qty_remaining, desiredQty);
+
+          if (safeQtyNow > 0) {
+            inboundItems.push({ itemIndex: idx, item, qtyNow: safeQtyNow });
+            batchQtyTotal += safeQtyNow;
+          }
+        });
+
+        if (inboundItems.length === 0 || batchQtyTotal <= 0) {
+          continue;
+        }
+
+        const isPartialBatch = batchQtyTotal < liveProgress.total_remaining_qty;
+        const payload = buildInboundReceivingPayloadFromStagedSpk(spk, inboundItems, {
+          operatorName,
+          batchNumber: liveProgress.next_batch_number,
+          isPartialBatch,
+          customDeliveryNote: deliveryNotesBySpk[spk.spk_number]
+        });
+
+        await onAddReceiving(payload);
+        createdSpks.push(`${spk.spk_number} (Tahap ${liveProgress.next_batch_number})`);
+        totalCreatedItems += inboundItems.length;
+        totalCreatedQty += batchQtyTotal;
+      }
+
+      if (createdSpks.length === 0) {
+        showToast(
+          "info",
+          skippedCompleteSpks.length > 0
+            ? `SPK (${skippedCompleteSpks.join(", ")}) sudah lengkap 100% di Receiving sehingga tidak digandakan.`
+            : "Tidak ada item dengan Qty Datang Kali Ini > 0 yang dipilih."
+        );
+        return;
+      }
+
+      await appendBridgeLog({
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        action: "BRIDGE_TO_RECEIVING_PENDING",
+        source: envStatus.baseHost || "sertifikasibag.com",
+        status: "SUCCESS",
+        http_status: 200,
+        received_rows: totalCreatedItems,
+        new_spks: createdSpks.length,
+        duplicate_spks: skippedCompleteSpks.length,
+        max_no: config.last_synced_no,
+        message: `${operatorName} memasukkan ${createdSpks.length} dokumen Receiving (Status Pending, ${totalCreatedItems} item, total ${totalCreatedQty} qty): ${createdSpks.join(", ")}.`,
+        operator: operatorName
+      });
+
+      // Clear overrides for submitted SPKs so next partial batch starts fresh from live remaining qty
+      const submittedKeys = new Set(targets.map((s) => s.spk_number));
+      setReceivingQtyOverrides((prev) => {
+        const next = { ...prev };
+        for (const k of Object.keys(next)) {
+          const spkPart = k.split("::")[0];
+          if (submittedKeys.has(spkPart)) delete next[k];
+        }
+        return next;
+      });
+      setDeliveryNotesBySpk((prev) => {
+        const next = { ...prev };
+        for (const s of submittedKeys) delete next[s];
+        return next;
+      });
+      if (!targetSpkNumbers) {
+        setSelectedPreviewSpks({});
+      } else {
+        setViewModalSpkNumber(null);
+      }
+
+      setLastCreatedReceivingBanner({
+        count: createdSpks.length,
+        spks: createdSpks,
+        totalQty: totalCreatedQty
+      });
+
+      await onRefresh();
+      showToast(
+        "success",
+        `${createdSpks.length} dokumen berhasil masuk ke Receiving Inbound berstatus Pending (${totalCreatedItems} item, ${totalCreatedQty} qty). Silakan cek fisik & unggah foto bukti di menu Receiving.`
+      );
+    } catch (err) {
+      showToast(
+        "error",
+        err instanceof Error
+          ? err.message
+          : "Gagal memasukkan SPK terpilih ke Receiving Inbound."
+      );
+    } finally {
+      setPublishingReceiving(false);
+    }
+  };
+
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingConfig(true);
@@ -1051,30 +1327,40 @@ export default function ApiBridgeAdminView({
             </div>
             <h1 className="text-lg sm:text-xl font-black tracking-tight flex items-center gap-2.5">
               <Link2 className="w-5 h-5 text-sky-400" />
-              <span>Jembatan API det_spk ke TUG 5 (Pilah Selektif &amp; View Isi SPK)</span>
+              <span>BRIDGE API (TUG 5 &amp; Receiving Inbound)</span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-3xl">
-              Pilih Tahun, Bulan, dan Tanggal atau lihat data terbaru dari{" "}
+              Tarik pratinjau SPK dari{" "}
               <code className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-xs">
                 {envStatus.baseHost}/logistik_home/api/det_spk.php
               </code>
-              , lihat detail isi masing-masing SPK lewat tombol View, lalu tarik sebagian atau
-              semuanya ke TUG 5 tanpa duplikat.
+              , periksa detail barang di View Isi, lalu kirim pilihan Anda ke TUG 5 atau langsung ke
+              Receiving Inbound berstatus Pending (mendukung kedatangan penuh maupun parsial bertahap).
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              loadAllBridgeState();
-              checkServerEnvStatus();
-            }}
-            disabled={loading}
-            className="self-start lg:self-center inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-mono font-bold text-slate-100 cursor-pointer transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-sky-400 ${loading ? "animate-spin" : ""}`} />
-            <span>Segarkan</span>
-          </button>
+          <div className="self-start lg:self-center flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsManualModalOpen(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-mono font-bold text-sky-200 cursor-pointer transition-colors"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-sky-300" />
+              <span>Manual Book PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                loadAllBridgeState();
+                checkServerEnvStatus();
+              }}
+              disabled={loading}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-mono font-bold text-slate-100 cursor-pointer transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-sky-400 ${loading ? "animate-spin" : ""}`} />
+              <span>Segarkan</span>
+            </button>
+          </div>
         </div>
 
         {/* Summary KPIs */}
@@ -1091,37 +1377,75 @@ export default function ApiBridgeAdminView({
 
           <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
             <div className="text-[10px] font-mono uppercase text-slate-400">
-              Patokan Nomor Terakhir (after_no)
+              Dokumen Receiving Inbound
             </div>
             <div className="text-lg font-black font-mono text-amber-300 mt-0.5">
-              #{config.last_synced_no.toLocaleString("id-ID")}
-            </div>
-            <div className="text-[11px] text-slate-400">Acuan sync bertahap data baru</div>
-          </div>
-
-          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
-            <div className="text-[10px] font-mono uppercase text-slate-400">
-              SPK Dipilih untuk Ditarik
-            </div>
-            <div className="text-lg font-black font-mono text-emerald-300 mt-0.5">
-              {previewCounts.selectedSpksCount} SPK ({previewCounts.selectedItemsCount} Item)
+              {(receivingList || []).length.toLocaleString("id-ID")} Dokumen
             </div>
             <div className="text-[11px] text-slate-400">
-              Dari {previewCounts.newSpks} SPK baru di pratinjau
+              {pendingReceivingTotal} menunggu cek fisik &amp; foto (Pending)
             </div>
           </div>
 
           <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
             <div className="text-[10px] font-mono uppercase text-slate-400">
-              Log Aktivitas API
+              SPK Dipilih di Pratinjau
+            </div>
+            <div className="text-lg font-black font-mono text-emerald-300 mt-0.5">
+              {previewCounts.selectedSpksCount} TUG 5 | {previewCounts.selectedReceivingSpksCount} Inbound
+            </div>
+            <div className="text-[11px] text-slate-400">
+              {previewCounts.readyReceivingSpks} SPK siap masuk Receiving ({previewCounts.partialReceivingSpks} parsial)
+            </div>
+          </div>
+
+          <div className="bg-slate-800/70 border border-slate-700/80 rounded-xl p-3.5">
+            <div className="text-[10px] font-mono uppercase text-slate-400">
+              Log Aktivitas BRIDGE API
             </div>
             <div className="text-lg font-black font-mono text-indigo-300 mt-0.5">
               {logs.length} Catatan
             </div>
-            <div className="text-[11px] text-slate-400">Tersimpan di audit Supabase</div>
+            <div className="text-[11px] text-slate-400">Patokan after_no #{config.last_synced_no.toLocaleString("id-ID")}</div>
           </div>
         </div>
       </div>
+
+      {/* Shortcut Banner after sending to Receiving Pending */}
+      {lastCreatedReceivingBanner && (
+        <div className="bg-sky-50 border border-sky-300 rounded-2xl p-4 text-sky-950 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-2.5 text-xs">
+            <PackageCheck className="w-5 h-5 text-sky-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-black text-sky-900">
+                {lastCreatedReceivingBanner.count} Dokumen Receiving Berstatus Pending Siap Diverifikasi ({lastCreatedReceivingBanner.totalQty} Qty)
+              </div>
+              <div className="text-sky-800 mt-0.5">
+                {lastCreatedReceivingBanner.spks.join(" | ")} — lanjutkan cek fisik barang &amp; unggah foto bukti di menu Receiving (Inbound).
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            {onNavigateTab && (
+              <button
+                type="button"
+                onClick={() => onNavigateTab("receiving")}
+                className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>Buka Menu Receiving</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setLastCreatedReceivingBanner(null)}
+              className="p-1.5 rounded-lg text-sky-700 hover:bg-sky-100 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Vercel Env Setup Banner if DET_SPK_API_KEY not yet set */}
       {envStatus.checked && !envStatus.configured && (
@@ -1505,8 +1829,14 @@ export default function ApiBridgeAdminView({
                     </h2>
                     <p className="text-[11px] text-slate-500 mt-0.5">
                       Ditemukan {pullSummary.totalRows.toLocaleString("id-ID")} baris ({pullSummary.pagesFetched} halaman, {pullSummary.elapsedMs} ms) |{" "}
-                      <strong className="text-emerald-700">{previewCounts.newSpks} SPK Baru</strong> |{" "}
-                      <strong className="text-slate-600">{previewCounts.dupSpks} Duplikat Terkunci</strong>
+                      <strong className="text-emerald-700">{previewCounts.newSpks} Baru TUG 5</strong> |{" "}
+                      <strong className="text-sky-700">{previewCounts.readyReceivingSpks} Siap Receiving</strong>
+                      {previewCounts.partialReceivingSpks > 0 && (
+                        <span className="text-amber-700 font-bold">
+                          {" "}({previewCounts.partialReceivingSpks} Parsial)
+                        </span>
+                      )} |{" "}
+                      <strong className="text-slate-600">{previewCounts.dupSpks} Selesai Semua</strong>
                       {pullSummary.hasMore && (
                         <span className="ml-2 text-amber-700 font-bold">
                           (Masih ada data lanjutan — pilih bulan/tanggal lebih sempit bila perlu)
@@ -1516,17 +1846,6 @@ export default function ApiBridgeAdminView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 bg-slate-200/70 p-1 rounded-xl text-xs font-bold">
-                    <button
-                      type="button"
-                      onClick={() => setPreviewFilterTab("NEW")}
-                      className={`px-3 py-1 rounded-lg cursor-pointer ${
-                        previewFilterTab === "NEW"
-                          ? "bg-emerald-600 text-white shadow-xs"
-                          : "text-slate-700 hover:bg-white/70"
-                      }`}
-                    >
-                      SPK Baru Saja ({previewCounts.newSpks})
-                    </button>
                     <button
                       type="button"
                       onClick={() => setPreviewFilterTab("ALL")}
@@ -1540,6 +1859,28 @@ export default function ApiBridgeAdminView({
                     </button>
                     <button
                       type="button"
+                      onClick={() => setPreviewFilterTab("RECEIVING")}
+                      className={`px-3 py-1 rounded-lg cursor-pointer ${
+                        previewFilterTab === "RECEIVING"
+                          ? "bg-sky-600 text-white shadow-xs"
+                          : "text-slate-700 hover:bg-white/70"
+                      }`}
+                    >
+                      Siap Receiving ({previewCounts.readyReceivingSpks})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewFilterTab("NEW")}
+                      className={`px-3 py-1 rounded-lg cursor-pointer ${
+                        previewFilterTab === "NEW"
+                          ? "bg-emerald-600 text-white shadow-xs"
+                          : "text-slate-700 hover:bg-white/70"
+                      }`}
+                    >
+                      Baru TUG 5 ({previewCounts.newSpks})
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setPreviewFilterTab("DUP")}
                       className={`px-3 py-1 rounded-lg cursor-pointer ${
                         previewFilterTab === "DUP"
@@ -1547,7 +1888,7 @@ export default function ApiBridgeAdminView({
                           : "text-slate-700 hover:bg-white/70"
                       }`}
                     >
-                      Duplikat Terkunci ({previewCounts.dupSpks})
+                      Selesai ({previewCounts.dupSpks})
                     </button>
                   </div>
                 </div>
@@ -1575,10 +1916,17 @@ export default function ApiBridgeAdminView({
                     </button>
                     <button
                       type="button"
+                      onClick={handleSelectVisibleReceivingSpks}
+                      className="px-3 py-1.5 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-[11px] font-bold text-sky-800 cursor-pointer"
+                    >
+                      Pilih Siap Receiving
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleSelectVisibleNewSpks}
                       className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-bold text-emerald-800 cursor-pointer"
                     >
-                      Pilih Semua SPK Baru
+                      Pilih Baru TUG 5
                     </button>
                     <button
                       type="button"
@@ -1602,23 +1950,26 @@ export default function ApiBridgeAdminView({
               {filteredPreviewSpks.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-500">
                   {previewFilterTab === "NEW"
-                    ? "Semua SPK pada periode ini sudah terdaftar di TUG 5 (tidak ada SPK baru)."
+                    ? "Semua SPK pada periode ini sudah terdaftar di TUG 5. Gunakan tab Siap Receiving atau Semua jika ingin memasukkan barang ke Receiving."
+                    : previewFilterTab === "RECEIVING"
+                    ? "Semua SPK pada periode ini sudah lengkap 100% di Receiving Inbound."
                     : "Tidak ada SPK yang cocok dengan pencarian Anda."}
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 max-h-[540px] overflow-y-auto">
                   {filteredPreviewSpks.map((spk) => {
-                    const isChecked = !spk.is_duplicate && Boolean(selectedPreviewSpks[spk.spk_number]);
+                    const isChecked = !spk.is_fully_locked && Boolean(selectedPreviewSpks[spk.spk_number]);
                     const isExpanded = Boolean(expandedSpkSet[spk.spk_number]);
                     const keptItemCount = spk.items.filter(
                       (_, idx) => !excludedItemKeys[`${spk.spk_number}::${idx}`]
                     ).length;
+                    const recProg = spk.receiving_progress;
 
                     return (
                       <div
                         key={spk.spk_number}
                         className={`p-3.5 transition-colors ${
-                          spk.is_duplicate
+                          spk.is_fully_locked
                             ? "bg-slate-50/70 opacity-75"
                             : isChecked
                             ? "bg-emerald-50/50"
@@ -1629,7 +1980,7 @@ export default function ApiBridgeAdminView({
                           <div className="flex items-start gap-3 flex-1 min-w-[260px]">
                             <input
                               type="checkbox"
-                              disabled={spk.is_duplicate}
+                              disabled={spk.is_fully_locked}
                               checked={isChecked}
                               onChange={(e) =>
                                 setSelectedPreviewSpks((prev) => ({
@@ -1679,15 +2030,32 @@ export default function ApiBridgeAdminView({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {/* Independent TUG 5 Badge */}
                             {spk.is_duplicate ? (
-                              <span className="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-mono font-bold">
-                                SUDAH ADA DI TUG 5
+                              <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-mono font-bold">
+                                ADA DI TUG 5
                               </span>
                             ) : (
-                              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-mono font-bold">
-                                SPK BARU
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-mono font-bold">
+                                BARU TUG 5
                               </span>
                             )}
+
+                            {/* Independent Receiving Inbound Badge */}
+                            {recProg.status === "COMPLETE" ? (
+                              <span className="px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 text-[10px] font-mono font-bold">
+                                LENGKAP DI RECEIVING ({recProg.total_received_qty}/{recProg.total_spk_qty})
+                              </span>
+                            ) : recProg.status === "PARTIAL" ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-mono font-bold">
+                                PARSIAL RECEIVING ({recProg.total_received_qty}/{recProg.total_spk_qty}, SISA {recProg.total_remaining_qty})
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[10px] font-mono font-bold">
+                                BELUM DI RECEIVING
+                              </span>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => setViewModalSpkNumber(spk.spk_number)}
@@ -1725,9 +2093,10 @@ export default function ApiBridgeAdminView({
                                   <th className="px-2.5 py-1.5 w-8 text-center">Ambil</th>
                                   <th className="px-3 py-1.5">Uraian Barang</th>
                                   <th className="px-3 py-1.5">Part No</th>
-                                  <th className="px-3 py-1.5 text-right">Qty</th>
+                                  <th className="px-3 py-1.5 text-right">Qty SPK</th>
+                                  <th className="px-3 py-1.5 text-right">Sudah Masuk</th>
+                                  <th className="px-3 py-1.5 text-right">Datang Kali Ini</th>
                                   <th className="px-3 py-1.5">Satuan</th>
-                                  <th className="px-3 py-1.5 text-right">Harga Satuan</th>
                                   <th className="px-3 py-1.5">Tgl Terima / GR</th>
                                 </tr>
                               </thead>
@@ -1735,6 +2104,8 @@ export default function ApiBridgeAdminView({
                                 {spk.items.map((it, idx) => {
                                   const itemKey = `${spk.spk_number}::${idx}`;
                                   const itemIncluded = !excludedItemKeys[itemKey];
+                                  const itProg = recProg.item_progress[idx];
+                                  const qtyNowVal = getEffectiveReceivingQty(spk, idx);
                                   return (
                                     <tr
                                       key={idx}
@@ -1743,7 +2114,7 @@ export default function ApiBridgeAdminView({
                                       <td className="px-2.5 py-1.5 text-center">
                                         <input
                                           type="checkbox"
-                                          disabled={spk.is_duplicate}
+                                          disabled={spk.is_fully_locked}
                                           checked={itemIncluded}
                                           onChange={(e) =>
                                             setExcludedItemKeys((prev) => ({
@@ -1768,11 +2139,48 @@ export default function ApiBridgeAdminView({
                                       <td className="px-3 py-1.5 text-right font-mono font-bold">
                                         {it.requested_qty}
                                       </td>
+                                      <td className="px-3 py-1.5 text-right font-mono">
+                                        <span
+                                          className={
+                                            itProg?.is_complete
+                                              ? "text-teal-700 font-bold"
+                                              : itProg?.qty_already_received > 0
+                                              ? "text-amber-700 font-bold"
+                                              : "text-slate-400"
+                                          }
+                                        >
+                                          {itProg?.qty_already_received ?? 0}
+                                        </span>
+                                      </td>
+                                      <td className="px-3 py-1.5 text-right font-mono">
+                                        {itProg?.is_complete ? (
+                                          <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[9px] font-bold">
+                                            LENGKAP
+                                          </span>
+                                        ) : (
+                                          <input
+                                            type="number"
+                                            min={0}
+                                            max={itProg?.qty_remaining ?? it.requested_qty}
+                                            disabled={!itemIncluded}
+                                            value={qtyNowVal}
+                                            onChange={(e) => {
+                                              const maxRem = itProg?.qty_remaining ?? it.requested_qty;
+                                              const parsed = Math.max(
+                                                0,
+                                                Math.min(maxRem, Number(e.target.value) || 0)
+                                              );
+                                              setReceivingQtyOverrides((prev) => ({
+                                                ...prev,
+                                                [itemKey]: parsed
+                                              }));
+                                            }}
+                                            className="w-16 px-1.5 py-0.5 text-right rounded border border-sky-300 bg-sky-50/60 font-mono font-bold text-sky-900 focus:outline-none focus:ring-2 focus:ring-sky-500 disabled:opacity-40"
+                                          />
+                                        )}
+                                      </td>
                                       <td className="px-3 py-1.5 font-mono text-slate-600">
                                         {it.unit}
-                                      </td>
-                                      <td className="px-3 py-1.5 text-right font-mono text-slate-600">
-                                        Rp {(it.unit_price || 0).toLocaleString("id-ID")}
                                       </td>
                                       <td className="px-3 py-1.5 font-mono text-[10px] text-slate-500">
                                         {it.received_date || "-"}
@@ -1791,29 +2199,58 @@ export default function ApiBridgeAdminView({
                 </div>
               )}
 
-              {/* STEP 4: Sticky Publish Action Bar */}
-              <div className="p-4 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+              {/* STEP 4: Sticky Dual-Destination Publish Action Bar */}
+              <div className="p-4 bg-slate-900 text-white flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="space-y-0.5">
-                  <div className="text-xs font-black font-mono text-emerald-300">
-                    Langkah 4: Tarik Hanya SPK Terpilih ke TUG 5
+                  <div className="text-xs font-black font-mono text-sky-300">
+                    Langkah 4: Pilih Tujuan Data Terpilih (TUG 5 atau Receiving Inbound)
                   </div>
-                  <div className="text-[11px] text-slate-300">
-                    Terpilih <strong>{previewCounts.selectedSpksCount} SPK</strong> ({previewCounts.selectedItemsCount} item barang). Cek ulang anti duplikat langsung ke Supabase dijalankan sebelum menyimpan.
+                  <div className="text-[11px] text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                    <span>
+                      Siap ke TUG 5: <strong className="text-emerald-300">{previewCounts.selectedSpksCount} SPK</strong> ({previewCounts.selectedItemsCount} item)
+                    </span>
+                    <span>|</span>
+                    <span>
+                      Siap ke Receiving Pending: <strong className="text-sky-300">{previewCounts.selectedReceivingSpksCount} SPK</strong> ({previewCounts.selectedReceivingItemsCount} item, {previewCounts.selectedReceivingTotalQty} qty)
+                    </span>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  disabled={publishingSelected || previewCounts.selectedSpksCount === 0}
-                  onClick={handlePublishSelectedPreviewToTug5}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 text-xs font-black flex items-center gap-2 cursor-pointer transition-colors shadow-sm"
-                >
-                  <Database className="w-4 h-4" />
-                  <span>
-                    {publishingSelected
-                      ? "Mengecek Duplikat & Menyimpan ke TUG 5..."
-                      : `Masukkan ${previewCounts.selectedSpksCount} SPK Terpilih ke TUG 5`}
-                  </span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      publishingReceiving ||
+                      publishingSelected ||
+                      previewCounts.selectedReceivingSpksCount === 0
+                    }
+                    onClick={() => handleSendSpksToReceiving()}
+                    className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 text-xs font-black flex items-center gap-2 cursor-pointer transition-colors shadow-sm"
+                  >
+                    <Truck className="w-4 h-4" />
+                    <span>
+                      {publishingReceiving
+                        ? "Menyimpan Receiving Pending..."
+                        : `Masukkan ke Receiving Pending (${previewCounts.selectedReceivingSpksCount} SPK)`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      publishingSelected ||
+                      publishingReceiving ||
+                      previewCounts.selectedSpksCount === 0
+                    }
+                    onClick={handlePublishSelectedPreviewToTug5}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-700 disabled:text-slate-400 text-slate-950 text-xs font-black flex items-center gap-2 cursor-pointer transition-colors shadow-sm"
+                  >
+                    <Database className="w-4 h-4" />
+                    <span>
+                      {publishingSelected
+                        ? "Menyimpan ke TUG 5..."
+                        : `Masukkan ke TUG 5 (${previewCounts.selectedSpksCount} SPK)`}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -2246,7 +2683,7 @@ export default function ApiBridgeAdminView({
       )}
 
       {/* ===================================================================== */}
-      {/* MODAL VIEW DETAIL ISI SPK (SEBELUM MENENTUKAN PILIHAN TARIK KE TUG 5) */}
+      {/* MODAL VIEW DETAIL ISI SPK (ATUR PARSIAL RECEIVING & PILIH TUG 5)      */}
       {/* ===================================================================== */}
       {modalSpk && (
         <div
@@ -2254,7 +2691,7 @@ export default function ApiBridgeAdminView({
           onClick={() => setViewModalSpkNumber(null)}
         >
           <div
-            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[88vh] flex flex-col overflow-hidden"
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
@@ -2262,7 +2699,7 @@ export default function ApiBridgeAdminView({
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-mono font-black px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/30">
-                    VIEW ISI SPK
+                    VIEW ISI SPK &amp; ATUR PARSIAL
                   </span>
                   <span
                     className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
@@ -2271,9 +2708,22 @@ export default function ApiBridgeAdminView({
                         : "bg-emerald-500/20 text-emerald-300 border border-emerald-400/30"
                     }`}
                   >
-                    {modalSpk.is_duplicate
-                      ? "SUDAH ADA DI TUG 5 (TERKUNCI)"
-                      : "SPK BARU SIAP DIPILIH"}
+                    {modalSpk.is_duplicate ? "SUDAH DI TUG 5" : "BARU TUG 5"}
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${
+                      modalSpk.receiving_progress.status === "COMPLETE"
+                        ? "bg-teal-500/20 text-teal-300 border border-teal-400/30"
+                        : modalSpk.receiving_progress.status === "PARTIAL"
+                        ? "bg-amber-500/20 text-amber-300 border border-amber-400/30"
+                        : "bg-sky-500/20 text-sky-300 border border-sky-400/30"
+                    }`}
+                  >
+                    {modalSpk.receiving_progress.status === "COMPLETE"
+                      ? `LENGKAP DI RECEIVING (${modalSpk.receiving_progress.total_received_qty}/${modalSpk.receiving_progress.total_spk_qty})`
+                      : modalSpk.receiving_progress.status === "PARTIAL"
+                      ? `PARSIAL RECEIVING - TAHAP ${modalSpk.receiving_progress.next_batch_number} (SISA ${modalSpk.receiving_progress.total_remaining_qty})`
+                      : "BELUM DI RECEIVING (TAHAP 1)"}
                   </span>
                 </div>
                 <h3 className="text-base font-black font-mono flex items-center gap-2">
@@ -2293,41 +2743,72 @@ export default function ApiBridgeAdminView({
               </button>
             </div>
 
-            {/* SPK Metadata Summary */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 bg-slate-50 border-b border-slate-200 text-xs">
-              <div className="bg-white rounded-xl border border-slate-200 p-2.5">
-                <div className="text-[10px] font-mono uppercase text-slate-400 flex items-center gap-1">
-                  <Ship className="w-3 h-3 text-blue-600" />
-                  <span>Kapal</span>
+            {/* SPK Metadata Summary + Optional Surat Jalan Fisik */}
+            <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-3 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="bg-white rounded-xl border border-slate-200 p-2.5">
+                  <div className="text-[10px] font-mono uppercase text-slate-400 flex items-center gap-1">
+                    <Ship className="w-3 h-3 text-blue-600" />
+                    <span>Kapal</span>
+                  </div>
+                  <div className="font-bold text-slate-900 mt-0.5">{modalSpk.vessel_name}</div>
                 </div>
-                <div className="font-bold text-slate-900 mt-0.5">{modalSpk.vessel_name}</div>
+                <div className="bg-white rounded-xl border border-slate-200 p-2.5">
+                  <div className="text-[10px] font-mono uppercase text-slate-400 flex items-center gap-1">
+                    <Calendar className="w-3 h-3 text-indigo-600" />
+                    <span>Tanggal SPK</span>
+                  </div>
+                  <div className="font-mono font-bold text-slate-900 mt-0.5">
+                    {modalSpk.request_date}
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-2.5">
+                  <div className="text-[10px] font-mono uppercase text-slate-400 flex items-center gap-1">
+                    <Building2 className="w-3 h-3 text-emerald-600" />
+                    <span>Vendor / Rekanan</span>
+                  </div>
+                  <div className="font-bold text-slate-900 mt-0.5 truncate">
+                    {modalSpk.vendor_name || "-"}
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-2.5">
+                  <div className="text-[10px] font-mono uppercase text-slate-400">
+                    Total Estimasi Nilai
+                  </div>
+                  <div className="font-mono font-black text-sky-700 mt-0.5">
+                    Rp {Math.round(modalSpk.total_value || 0).toLocaleString("id-ID")}
+                  </div>
+                </div>
               </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-2.5">
-                <div className="text-[10px] font-mono uppercase text-slate-400 flex items-center gap-1">
-                  <Calendar className="w-3 h-3 text-indigo-600" />
-                  <span>Tanggal SPK</span>
+
+              {modalSpk.receiving_progress.status !== "COMPLETE" && (
+                <div className="bg-sky-50 border border-sky-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="text-[11px] text-sky-900">
+                    <strong>Mode Receiving Pending (Tahap {modalSpk.receiving_progress.next_batch_number}):</strong>{" "}
+                    Jika barang datang parsial, lepas centang item yang belum tiba atau ubah kolom{" "}
+                    <strong>Datang Kali Ini</strong>. Sisanya otomatis tersimpan untuk kedatangan tahap berikutnya.
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <label className="text-[11px] font-bold text-sky-900 whitespace-nowrap">
+                      No. Surat Jalan:
+                    </label>
+                    <input
+                      type="text"
+                      placeholder={
+                        modalSpk.receipt_numbers?.[0] || "Opsional (auto jika kosong)"
+                      }
+                      value={deliveryNotesBySpk[modalSpk.spk_number] || ""}
+                      onChange={(e) =>
+                        setDeliveryNotesBySpk((prev) => ({
+                          ...prev,
+                          [modalSpk.spk_number]: e.target.value
+                        }))
+                      }
+                      className="w-48 px-2.5 py-1 rounded-lg border border-sky-300 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    />
+                  </div>
                 </div>
-                <div className="font-mono font-bold text-slate-900 mt-0.5">
-                  {modalSpk.request_date}
-                </div>
-              </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-2.5">
-                <div className="text-[10px] font-mono uppercase text-slate-400 flex items-center gap-1">
-                  <Building2 className="w-3 h-3 text-emerald-600" />
-                  <span>Vendor / Rekanan</span>
-                </div>
-                <div className="font-bold text-slate-900 mt-0.5 truncate">
-                  {modalSpk.vendor_name || "-"}
-                </div>
-              </div>
-              <div className="bg-white rounded-xl border border-slate-200 p-2.5">
-                <div className="text-[10px] font-mono uppercase text-slate-400">
-                  Total Estimasi Nilai
-                </div>
-                <div className="font-mono font-black text-sky-700 mt-0.5">
-                  Rp {Math.round(modalSpk.total_value || 0).toLocaleString("id-ID")}
-                </div>
-              </div>
+              )}
             </div>
 
             {/* Modal Item Table */}
@@ -2340,17 +2821,19 @@ export default function ApiBridgeAdminView({
                       <th className="px-3 py-2">No</th>
                       <th className="px-3 py-2">Uraian Barang / Suku Cadang</th>
                       <th className="px-3 py-2">Part No</th>
-                      <th className="px-3 py-2 text-right">Qty</th>
+                      <th className="px-3 py-2 text-right">Qty SPK</th>
+                      <th className="px-3 py-2 text-right">Sudah Masuk</th>
+                      <th className="px-3 py-2 text-right">Datang Kali Ini</th>
                       <th className="px-3 py-2">Satuan</th>
-                      <th className="px-3 py-2 text-right">Harga Satuan</th>
                       <th className="px-3 py-2 text-right">Subtotal</th>
-                      <th className="px-3 py-2">Tgl Terima / GR</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 bg-white">
                     {modalSpk.items.map((it, idx) => {
                       const itemKey = `${modalSpk.spk_number}::${idx}`;
                       const included = !excludedItemKeys[itemKey];
+                      const itProg = modalSpk.receiving_progress.item_progress[idx];
+                      const qtyNowVal = getEffectiveReceivingQty(modalSpk, idx);
                       return (
                         <tr
                           key={idx}
@@ -2359,7 +2842,7 @@ export default function ApiBridgeAdminView({
                           <td className="px-3 py-2 text-center">
                             <input
                               type="checkbox"
-                              disabled={modalSpk.is_duplicate}
+                              disabled={modalSpk.is_fully_locked}
                               checked={included}
                               onChange={(e) =>
                                 setExcludedItemKeys((prev) => ({
@@ -2387,16 +2870,49 @@ export default function ApiBridgeAdminView({
                           <td className="px-3 py-2 text-right font-mono font-bold">
                             {it.requested_qty}
                           </td>
-                          <td className="px-3 py-2 font-mono text-slate-600">{it.unit}</td>
-                          <td className="px-3 py-2 text-right font-mono text-slate-600">
-                            Rp {(it.unit_price || 0).toLocaleString("id-ID")}
+                          <td className="px-3 py-2 text-right font-mono">
+                            <span
+                              className={
+                                itProg?.is_complete
+                                  ? "text-teal-700 font-bold"
+                                  : itProg?.qty_already_received > 0
+                                  ? "text-amber-700 font-bold"
+                                  : "text-slate-400"
+                              }
+                            >
+                              {itProg?.qty_already_received ?? 0}
+                            </span>
                           </td>
+                          <td className="px-3 py-2 text-right font-mono">
+                            {itProg?.is_complete ? (
+                              <span className="px-2 py-0.5 rounded bg-teal-100 text-teal-800 text-[10px] font-bold">
+                                LENGKAP
+                              </span>
+                            ) : (
+                              <input
+                                type="number"
+                                min={0}
+                                max={itProg?.qty_remaining ?? it.requested_qty}
+                                disabled={!included}
+                                value={qtyNowVal}
+                                onChange={(e) => {
+                                  const maxRem = itProg?.qty_remaining ?? it.requested_qty;
+                                  const parsed = Math.max(
+                                    0,
+                                    Math.min(maxRem, Number(e.target.value) || 0)
+                                  );
+                                  setReceivingQtyOverrides((prev) => ({
+                                    ...prev,
+                                    [itemKey]: parsed
+                                  }));
+                                }}
+                                className="w-20 px-2 py-1 text-right rounded-lg border border-sky-300 bg-sky-50/70 font-mono font-bold text-sky-900 focus:outline-none focus:ring-2 focus:ring-sky-500 disabled:opacity-40"
+                              />
+                            )}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-slate-600">{it.unit}</td>
                           <td className="px-3 py-2 text-right font-mono font-semibold text-slate-800">
                             Rp {Math.round(it.subtotal || 0).toLocaleString("id-ID")}
-                          </td>
-                          <td className="px-3 py-2 font-mono text-[10px] text-slate-500">
-                            {it.received_date || "-"}
-                            {it.receipt ? ` (${it.receipt})` : ""}
                           </td>
                         </tr>
                       );
@@ -2411,20 +2927,20 @@ export default function ApiBridgeAdminView({
               <div className="text-xs text-slate-600">
                 {modalSpk.receipt_numbers && modalSpk.receipt_numbers.length > 0 && (
                   <span>
-                    GR / Receipt:{" "}
+                    GR / Receipt API:{" "}
                     <strong className="font-mono">{modalSpk.receipt_numbers.join(", ")}</strong>
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setViewModalSpkNumber(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
                 >
                   Tutup
                 </button>
-                {!modalSpk.is_duplicate && (
+                {!modalSpk.is_fully_locked && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2435,22 +2951,172 @@ export default function ApiBridgeAdminView({
                         ...prev,
                         [modalSpk.spk_number]: !alreadySelected
                       }));
-                      setViewModalSpkNumber(null);
                     }}
-                    className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer ${
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer border ${
                       selectedPreviewSpks[modalSpk.spk_number]
-                        ? "bg-rose-600 hover:bg-rose-700 text-white"
-                        : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                        ? "bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300"
+                        : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300"
                     }`}
                   >
                     <CheckCircle2 className="w-4 h-4" />
                     <span>
                       {selectedPreviewSpks[modalSpk.spk_number]
-                        ? "Batalkan Pilihan SPK Ini"
-                        : "Pilih SPK Ini untuk Ditarik ke TUG 5"}
+                        ? "Batalkan Centang SPK"
+                        : "Centang SPK di Daftar"}
                     </span>
                   </button>
                 )}
+                {modalSpk.receiving_progress.status !== "COMPLETE" && (
+                  <button
+                    type="button"
+                    disabled={publishingReceiving}
+                    onClick={() => handleSendSpksToReceiving([modalSpk.spk_number])}
+                    className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:bg-slate-400 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Truck className="w-4 h-4" />
+                    <span>
+                      {publishingReceiving
+                        ? "Menyimpan..."
+                        : `Masukkan ke Receiving Pending (Tahap ${modalSpk.receiving_progress.next_batch_number})`}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* MODAL MANUAL BOOK BRIDGE API + DOWNLOAD PDF LANGSUNG                  */}
+      {/* ===================================================================== */}
+      {isManualModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setIsManualModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <div className="text-[10px] font-mono uppercase tracking-wider text-sky-300 font-bold">
+                  Panduan Resmi Operasional Gudang PT. BAG
+                </div>
+                <h3 className="text-base font-black flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-sky-400" />
+                  <span>Manual Book BRIDGE API (TUG 5 &amp; Receiving Parsial)</span>
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsManualModalOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs text-slate-700 leading-relaxed">
+              <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 text-sky-950">
+                <div className="font-black text-sky-900 mb-1">
+                  Ringkasan Fungsi BRIDGE API
+                </div>
+                <p>
+                  BRIDGE API adalah jalan pintas menarik data Detail SPK tanpa ketik manual. Dari
+                  satu pratinjau SPK, Anda memiliki 2 tujuan: menerbitkan ke <strong>TUG 5</strong>{" "}
+                  atau memasukkan ke <strong>Receiving Inbound berstatus Pending</strong> untuk cek
+                  fisik dan unggah foto bukti. Form input manual di menu Receiving tetap tersedia.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="font-black text-slate-900 text-sm">
+                  1. Arti Lencana Status Ganda pada Kartu SPK
+                </h4>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li>
+                    <strong>BARU TUG 5</strong> vs <strong>ADA DI TUG 5</strong>: menandakan apakah
+                    SPK sudah diterbitkan ke Permintaan Barang TUG 5. SPK yang sudah ada di TUG 5
+                    tetap bisa dimasukkan ke Receiving jika barangnya belum lengkap diterima.
+                  </li>
+                  <li>
+                    <strong>BELUM DI RECEIVING</strong>: belum pernah masuk Receiving, siap untuk
+                    kedatangan Tahap 1.
+                  </li>
+                  <li>
+                    <strong>PARSIAL RECEIVING</strong>: sebagian barang sudah masuk Receiving,
+                    sistem otomatis menghitung sisa qty untuk Tahap 2 dan seterusnya.
+                  </li>
+                  <li>
+                    <strong>LENGKAP DI RECEIVING</strong>: 100% qty SPK sudah masuk Receiving dan
+                    otomatis terkunci anti duplikat.
+                  </li>
+                </ul>
+              </div>
+
+              <div className="space-y-2">
+                <h4 className="font-black text-slate-900 text-sm">
+                  2. Panduan Kedatangan Parsial Bertahap (Tahap 1 &amp; Tahap 2)
+                </h4>
+                <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+                  <p>
+                    <strong>Contoh:</strong> 1 SPK berisi O-Ring 100 PCS, Filter Oli 20 PCS, dan
+                    Bearing 10 PCS.
+                  </p>
+                  <p>
+                    <strong>Tahap 1 (Hari Ini):</strong> Vendor datang membawa 60 O-Ring dan 20
+                    Filter Oli. Buka <strong>View Isi</strong>, lepas centang Bearing, ubah kolom{" "}
+                    <strong>Datang Kali Ini</strong> pada O-Ring dari 100 menjadi 60, lalu klik{" "}
+                    <strong>Masukkan ke Receiving Pending (Tahap 1)</strong>. Buka menu Receiving,
+                    cek fisik, unggah foto bukti hari ini, lalu Verifikasi.
+                  </p>
+                  <p>
+                    <strong>Tahap 2 (Minggu Depan):</strong> Saat sisa 40 O-Ring dan 10 Bearing
+                    tiba, buka SPK yang sama di BRIDGE API. Kartu otomatis bertanda{" "}
+                    <strong>PARSIAL RECEIVING (80/130, SISA 50)</strong>. Di <strong>View Isi</strong>,
+                    Filter Oli sudah otomatis terkunci <strong>LENGKAP</strong>, sedangkan O-Ring
+                    terisi otomatis 40 dan Bearing 10. Klik{" "}
+                    <strong>Masukkan ke Receiving Pending (Tahap 2)</strong>, lalu verifikasi &amp;
+                    unggah foto bukti Tahap 2 di menu Receiving.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <h4 className="font-black text-slate-900 text-sm">
+                  3. Integrasi Otomatis ke Proses Bisnis WMS
+                </h4>
+                <p>
+                  Begitu masuk ke Receiving, item baru otomatis terdaftar di Spare Part Master
+                  lengkap dengan barcode unik. Pada Stock on Warehouse, dokumen Tahap 1 dan Tahap 2
+                  untuk nomor SPK yang sama otomatis tergabung utuh tanpa duplikat, siap diteruskan
+                  ke TUG 5, TUG 6, dan Dispatch TUG 8 ke kapal.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-mono text-slate-500">
+                File: {BRIDGE_API_MANUAL_FILENAME}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsManualModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadBridgeApiManualPdf()}
+                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Unduh Manual Book (.PDF)</span>
+                </button>
               </div>
             </div>
           </div>
