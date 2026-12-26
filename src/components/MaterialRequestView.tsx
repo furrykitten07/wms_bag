@@ -1784,10 +1784,10 @@ export default function MaterialRequestView({
         )}
 
         <div className="flex-1 overflow-auto">
-          <table className="w-full text-left border-collapse min-w-[1200px]">
+          <table className="w-full text-left border-collapse min-w-[1100px]">
             <thead>
               <tr className="bg-slate-50 text-slate-700 text-[10px] font-mono uppercase tracking-wider border-b border-slate-200 sticky top-0 z-10">
-                <th className="py-4 px-4 font-black w-12 text-center bg-slate-50">
+                <th className="py-3.5 px-3 font-black w-10 text-center bg-slate-50">
                   <input
                     type="checkbox"
                     className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer accent-indigo-600"
@@ -1799,10 +1799,10 @@ export default function MaterialRequestView({
                     title="Pilih Semua di Halaman Ini"
                   />
                 </th>
-                <th className="py-4 px-6 font-black w-16 text-center">NO</th>
-                <th className="py-4 px-6 font-semibold">No. Request</th>
+                <th className="py-3.5 px-2.5 font-black w-11 text-center">NO</th>
+                <th className="py-3.5 px-3.5 font-semibold whitespace-nowrap">No. Request</th>
                 <th 
-                  className="py-4 px-6 font-semibold cursor-pointer select-none hover:text-emerald-700 transition-colors group"
+                  className="py-3.5 px-3.5 font-semibold cursor-pointer select-none hover:text-emerald-700 transition-colors group whitespace-nowrap"
                   onClick={() => setSortOrder(prev => prev === "desc" ? "asc" : "desc")}
                   title="Klik untuk mengubah urutan tanggal pengajuan (Terbaru / Terlama)"
                 >
@@ -1813,13 +1813,13 @@ export default function MaterialRequestView({
                     </span>
                   </div>
                 </th>
-                <th className="py-4 px-6 font-semibold">Kapal Penerima</th>
-                <th className="py-4 px-6 font-semibold">Pemohon (Chief Eng.)</th>
-                <th className="py-4 px-6 font-semibold text-center">Status Inbound</th>
-                <th className="py-4 px-6 font-semibold text-center">Kuantitas Item</th>
-                <th className="py-4 px-6 font-semibold" title="Work Order No. berdasarkan Nomor PO Penerimaan Inbound (Receiving)">Work Order No.</th>
-                <th className="py-4 px-6 font-semibold">Status Approval</th>
-                <th className="py-4 px-6 font-semibold text-right no-print w-40">Actions</th>
+                <th className="py-3.5 px-3.5 font-semibold">Kapal Penerima</th>
+                <th className="py-3.5 px-3.5 font-semibold">Pemohon</th>
+                <th className="py-3.5 px-3 font-semibold text-center whitespace-nowrap">Status Inbound</th>
+                <th className="py-3.5 px-3 font-semibold text-center whitespace-nowrap">Kuantitas Item</th>
+                <th className="py-3.5 px-3.5 font-semibold whitespace-nowrap" title="Work Order No. berdasarkan Nomor PO Penerimaan Inbound (Receiving)">Work Order No.</th>
+                <th className="py-3.5 px-3.5 font-semibold whitespace-nowrap">Status Approval</th>
+                <th className="py-3.5 px-3.5 font-semibold text-right no-print w-32 whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
@@ -1855,7 +1855,7 @@ export default function MaterialRequestView({
                         isSelected ? "bg-rose-50/60" : "hover:bg-slate-50/70"
                       }`}
                     >
-                      <td className="py-4.5 px-4 text-center" onClick={(e) => e.stopPropagation()}>
+                      <td className="py-4 px-3 text-center" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
                           className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer accent-indigo-600"
@@ -1863,21 +1863,21 @@ export default function MaterialRequestView({
                           onChange={(e) => handleToggleSelectRow(mr.id, e)}
                         />
                       </td>
-                      <td className="py-4.5 px-6 text-center font-mono text-slate-400 font-bold">{(tugPage - 1) * tugPerPage + idx + 1}</td>
+                      <td className="py-4 px-2.5 text-center font-mono text-slate-400 font-bold">{(tugPage - 1) * tugPerPage + idx + 1}</td>
                       <td 
                         onClick={() => handleViewDetails(mr)}
-                        className="py-4.5 px-6 font-mono font-black text-emerald-600 hover:underline cursor-pointer"
+                        className="py-4 px-3.5 font-mono font-black text-emerald-600 hover:underline cursor-pointer whitespace-nowrap"
                       >
                         {mr.request_number}
                       </td>
-                      <td className="py-4.5 px-6 text-slate-650 font-medium">{dateStr}</td>
-                      <td className="py-4.5 px-6 text-slate-900 font-bold font-sans">{mr.vessel_name}</td>
-                      <td className="py-4.5 px-6 text-slate-700 font-semibold">{mr.requester_name}</td>
-                      <td className="py-4.5 px-6 text-center">
+                      <td className="py-4 px-3.5 text-slate-650 font-medium whitespace-nowrap">{dateStr}</td>
+                      <td className="py-4 px-3.5 text-slate-900 font-bold font-sans min-w-[140px]">{mr.vessel_name}</td>
+                      <td className="py-4 px-3.5 text-slate-700 font-semibold min-w-[105px]">{mr.requester_name}</td>
+                      <td className="py-4 px-3 text-center">
                         {inboundInfo.hasInbound ? (
                           inboundInfo.isPartial ? (
                             <div className="flex flex-col items-center gap-0.5" title={inboundInfo.incompleteItems}>
-                              <span className="bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider flex items-center gap-1 w-fit shadow-2xs">
+                              <span className="bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider inline-flex items-center gap-1 whitespace-nowrap shadow-2xs">
                                 <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
                                 ⚠️ Tidak Sesuai (Terprogress)
                               </span>
@@ -1887,12 +1887,12 @@ export default function MaterialRequestView({
                             </div>
                           ) : (
                             <div className="flex flex-col items-center gap-0.5">
-                              <span className="bg-emerald-100 text-emerald-900 border border-emerald-300 px-2.5 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider flex items-center gap-1 w-fit shadow-2xs">
+                              <span className="bg-emerald-100 text-emerald-900 border border-emerald-300 px-2.5 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider inline-flex items-center gap-1 whitespace-nowrap shadow-2xs">
                                 <CheckCircle className="w-3 h-3 text-emerald-600 shrink-0" />
                                 ✓ Sesuai (Lengkap)
                               </span>
                               {inboundInfo.completionDate && (
-                                <span className="text-[9px] text-emerald-700 font-mono font-bold">
+                                <span className="text-[9px] text-emerald-700 font-mono font-bold whitespace-nowrap">
                                   Fix: {new Date(inboundInfo.completionDate).toLocaleDateString("id-ID", { day: "numeric", month: "short" })}
                                 </span>
                               )}
@@ -1900,7 +1900,7 @@ export default function MaterialRequestView({
                           )
                         ) : (
                           <div className="flex flex-col items-center gap-1">
-                            <span className="bg-slate-100 text-slate-500 border border-slate-200 px-2.5 py-0.5 rounded-full text-[9.5px] font-bold uppercase tracking-wider w-fit inline-block">
+                            <span className="bg-slate-100 text-slate-500 border border-slate-200 px-2.5 py-0.5 rounded-full text-[9.5px] font-bold uppercase tracking-wider inline-flex items-center whitespace-nowrap">
                               ⚪ Belum Inbound
                             </span>
                             <button
@@ -1909,7 +1909,7 @@ export default function MaterialRequestView({
                                 e.stopPropagation();
                                 handleOpenSingleInboundSync(mr);
                               }}
-                              className="text-[10px] text-teal-700 hover:text-teal-900 font-bold underline cursor-pointer hover:bg-teal-50 px-1.5 py-0.5 rounded transition-all flex items-center gap-0.5"
+                              className="text-[10px] text-teal-700 hover:text-teal-900 font-bold underline cursor-pointer hover:bg-teal-50 px-1.5 py-0.5 rounded transition-all inline-flex items-center gap-0.5 whitespace-nowrap"
                               title="Ambil data Inbound untuk TUG 5 ini"
                             >
                               <ArrowDownToLine className="w-2.5 h-2.5" />
@@ -1918,14 +1918,14 @@ export default function MaterialRequestView({
                           </div>
                         )}
                       </td>
-                      <td className="py-4.5 px-6 text-center font-mono font-bold">
-                        <span className="bg-slate-50 px-3 py-1.5 rounded border border-slate-205 text-slate-700 text-[10px]">
+                      <td className="py-4 px-3 text-center whitespace-nowrap">
+                        <span className="inline-flex items-center justify-center whitespace-nowrap bg-slate-50 px-2.5 py-1 rounded-lg border border-slate-200 text-slate-700 text-[10.5px] font-mono font-bold shadow-2xs">
                           {(mr.items || []).length} Suku Cadang
                         </span>
                       </td>
-                      <td className="py-4.5 px-6 font-mono text-rose-600 font-bold text-[11.5px]">{getWorkOrderPONumber(mr)}</td>
-                      <td className="py-4.5 px-6">{renderApprovalStatus(mr)}</td>
-                      <td className="py-4.5 px-6 text-right no-print relative">
+                      <td className="py-4 px-3.5 font-mono text-rose-600 font-bold text-[11px] whitespace-nowrap">{getWorkOrderPONumber(mr)}</td>
+                      <td className="py-4 px-3.5">{renderApprovalStatus(mr)}</td>
+                      <td className="py-4 px-3.5 text-right no-print relative whitespace-nowrap">
                         <div className="flex items-center justify-end">
                           <div className="relative inline-block text-left">
                             <button
