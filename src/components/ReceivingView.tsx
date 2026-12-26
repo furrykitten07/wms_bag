@@ -2332,11 +2332,11 @@ export default function ReceivingView({
     <div className="flex-1 flex flex-col min-h-0 bg-slate-50 border-l border-slate-200">
       
       {/* Module Title Header */}
-      <div className="bg-white border-b border-slate-200 px-6 py-5 flex flex-col md:flex-row md:items-center justify-between gap-4 shrink-0 shadow-xs">
-        <div>
+      <div className="bg-white border-b border-slate-200 px-6 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shrink-0 shadow-xs">
+        <div className="flex-1 min-w-0">
           <h1 className="text-base font-display font-black text-slate-900 uppercase tracking-tight flex items-center gap-2.5">
-            <ArrowDownLeft className="w-5 h-5 text-blue-600" />
-            Receiving (Inbound) — Penerimaan Barang Gudang
+            <ArrowDownLeft className="w-5 h-5 text-blue-600 shrink-0" />
+            <span>Receiving (Inbound) — Penerimaan Barang Gudang</span>
           </h1>
           <p className="text-xs text-slate-500 mt-1 font-sans font-medium">
             Pengecekan fisik barang datang berdasarkan list SPK (Kesesuaian Item, QTY, Catatan Penjaga Gudang — Langsung Terverifikasi Tanpa Approval)
@@ -2344,7 +2344,7 @@ export default function ReceivingView({
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="flex items-center gap-2.5 shrink-0 flex-wrap sm:flex-nowrap">
           {isSuperAdmin && (
             <button
               type="button"
@@ -2358,10 +2358,10 @@ export default function ReceivingView({
                   handlePushAllReceivingToMasterAndCatalog();
                 }
               }}
-              className="flex items-center justify-center gap-2 bg-gradient-to-r from-indigo-700 via-indigo-600 to-blue-600 hover:from-indigo-600 hover:to-blue-500 text-white font-mono text-xs uppercase font-extrabold px-4 py-3 rounded-lg shadow-md hover:shadow-indigo-500/25 transition-all cursor-pointer border border-indigo-400/40 disabled:opacity-50"
+              className="flex items-center justify-center gap-2 whitespace-nowrap bg-gradient-to-r from-indigo-700 via-indigo-600 to-blue-600 hover:from-indigo-600 hover:to-blue-500 text-white font-mono text-[11px] uppercase font-extrabold px-4 py-2.5 rounded-lg shadow-sm hover:shadow-indigo-500/25 transition-all cursor-pointer border border-indigo-400/40 disabled:opacity-50"
               title="Push semua item dari seluruh penerimaan masuk ke Master & Catalog"
             >
-              <UploadCloud className="w-4.5 h-4.5 text-white" />
+              <UploadCloud className="w-4 h-4 text-white shrink-0" />
               <span>{pushingRecId === "ALL" ? "Pushing Semua..." : "Push Semua ke Master & Catalog"}</span>
             </button>
           )}
@@ -2372,10 +2372,10 @@ export default function ReceivingView({
                 setReceivingSourceMode("spk");
                 setIsNewRecOpen(true);
               }}
-              className="flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-500 text-white font-mono text-xs uppercase font-extrabold px-5 py-3 rounded-lg shadow-md hover:shadow-blue-500/20 transition-all cursor-pointer"
+              className="flex items-center justify-center gap-2 whitespace-nowrap bg-blue-600 hover:bg-blue-500 text-white font-mono text-[11px] uppercase font-extrabold px-4 py-2.5 rounded-lg shadow-sm hover:shadow-blue-500/20 transition-all cursor-pointer"
             >
-              <ClipboardCheck className="w-4.5 h-4.5 text-blue-200" />
-              Terima Barang Datang (List SPK)
+              <ClipboardCheck className="w-4 h-4 text-blue-200 shrink-0" />
+              <span>Terima Barang Datang (List SPK)</span>
             </button>
           )}
         </div>
@@ -2385,15 +2385,15 @@ export default function ReceivingView({
       <section className="bg-white border-b border-slate-200 px-6 py-4 flex flex-col gap-3 shrink-0 shadow-xs no-print">
         {/* Row 1: Search and Counter */}
         <div className="flex flex-col sm:flex-row gap-3 items-center justify-between">
-          <div className="relative w-full sm:w-80">
+          <div className="relative w-full sm:w-96">
             <input
               type="text"
               placeholder="Cari No. SPK, No. PO, Surat Jalan, atau nama vendor..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full bg-slate-50 border border-slate-250 text-slate-800 p-2.5 pl-9 text-xs rounded-lg outline-none focus:border-blue-600 focus:bg-white placeholder:text-slate-450 font-sans font-medium"
+              className="w-full bg-slate-50 border border-slate-300 text-slate-800 py-2.5 pr-3 pl-9 text-xs rounded-lg outline-none focus:border-blue-600 focus:bg-white placeholder:text-slate-400 font-sans font-medium"
             />
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3.5" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
           <div className="ml-auto text-[10px] text-slate-500 font-mono tracking-wider font-extrabold uppercase flex items-center gap-2">
             <Boxes className="w-4 h-4 text-blue-600" />
