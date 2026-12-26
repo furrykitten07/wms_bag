@@ -36,7 +36,11 @@ import {
   Users,
   Warehouse,
   Wrench,
-  X
+  X,
+  Gauge,
+  Power,
+  Trash2,
+  Calendar
 } from "lucide-react";
 import {
   InboundReceiving,
@@ -52,6 +56,35 @@ import {
 } from "../types.js";
 import { api } from "../api.js";
 import { isSupabaseConfigured } from "../supabaseClient.js";
+import { downloadCommandCenterReportPdf } from "../utils/commandCenterReportPdf.js";
+
+const TAB_LABELS: Record<string, string> = {
+  dashboard: "HQ Dashboard",
+  "master-parts": "Spare Part Master",
+  "sparepart-catalog": "Catalog Sparepart",
+  "stock-on-warehouse": "Stock on Warehouse",
+  receiving: "Receiving Inbound",
+  dispatch: "Dispatch TUG 8",
+  "material-requests": "Permintaan TUG 5",
+  "material-requests-tug6": "Critical TUG 6",
+  "material-returns": "Retur TUG 10",
+  "spk-orders": "SPK",
+  reports: "Laporan Keluar Masuk",
+  "vessels-management": "Database Kapal",
+  "users-management": "Database User & Role",
+  "signature-management": "Tanda Tangan Digital",
+  "api-bridge": "BRIDGE API",
+  "command-center": "Command Center",
+  "delivery-3d": "Simulasi 3D",
+  "critical-spareparts": "Critical Spare Parts",
+  "login-logs": "Login & Logs Audit",
+  maintenance: "Mode Maintenance"
+};
+
+function formatTabLabel(tab?: string): string {
+  if (!tab) return "-";
+  return TAB_LABELS[tab] || tab;
+}
 
 interface SuperAdminCommandCenterViewProps {
   currentUser: User;
@@ -64,6 +97,7 @@ interface SuperAdminCommandCenterViewProps {
   materialRequestsTUG6: MaterialRequest[];
   materialReturns: MaterialReturn[];
   maintenanceConfig: MaintenanceConfig;
+  onUpdateMaintenance?: (cfg: Partial<MaintenanceConfig>) => Promise<any> | void;
   onNavigateTab: (tab: string) => void;
   onRefresh: () => Promise<void> | void;
 }
@@ -379,6 +413,7 @@ export default function SuperAdminCommandCenterView({
   materialRequestsTUG6,
   materialReturns,
   maintenanceConfig,
+  onUpdateMaintenance,
   onNavigateTab,
   onRefresh
 }: SuperAdminCommandCenterViewProps) {
@@ -387,11 +422,25 @@ export default function SuperAdminCommandCenterView({
     currentUser?.username?.toLowerCase() === "superadmin";
 
   const [auditLogs, setAuditLogs] = useState<MaintenanceLog[]>([]);
+  const [presenceRows, setPresenceRows] = useState<MaintenanceLog[]>([]);
   const [loadingLogs, setLoadingLogs] = useState<boolean>(true);
-  const [bridgeEnvOk, setBridgeEnvOk] = useState<boolean | null>(null);
+  const [pinging, setPinging] = useState<boolean>(false);
+  const [supabasePing, setSupabasePing] = useState<{
+    ok: boolean;
+    latencyMs: number;
+    checkedAt: string;
+  }>({ ok: isSupabaseConfigured, latencyMs: 0, checkedAt: "" });
+  const [bridgePing, setBridgePing] = useState<{
+    ok: boolean;
+    configured: boolean | null;
+    latencyMs: number;
+  }>({ ok: false, configured: null, latencyMs: 0 });
   const [autoRefresh, setAutoRefresh] = useState<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>("");
   const [wibClock, setWibClock] = useState<string>("");
+  const [quickNotice, setQuickNotice] = useState<string | null>(null);
+  const [showMaintConfirm, setShowMaintConfirm] = useState<boolean>(false);
+  const [togglingMaint, setTogglingMaint] = useState<boolean>(false);
 
   // Curve Chart controls
   const [curveDays, setCurveDays] = useState<7 | 14 | 30>(14);
@@ -411,19 +460,69 @@ export default function SuperAdminCommandCenterView({
   const [selectedLog, setSelectedLog] = useState<MaintenanceLog | null>(null);
   const [copiedLogId, setCopiedLogId] = useState<boolean>(false);
 
+  const runServerPings = async () => {
+    setPinging(true);
+    try {
+      const sbRes = await api.pingSupabase();
+      setSupabasePing(sbRes);
+    } catch {
+      setSupabasePing({ ok: false, latencyMs: 0, checkedAt: new Date().toISOString() });
+    }
+
+    const bStart = typeof performance !== "undefined" ? performance.now() : Date.now();
+    try {
+      const resp = await fetch("/api/integrations/pull-proxy", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "CHECK_ENV_STATUS" })
+      });
+      const bMs = Math.max(
+        1,
+        Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - bStart)
+      );
+      if (resp.ok) {
+        const json = await resp.json();
+        setBridgePing({
+          ok: true,
+          configured: Boolean(json?.env_configured),
+          latencyMs: bMs
+        });
+      } else {
+        setBridgePing({ ok: false, configured: false, latencyMs: bMs });
+      }
+    } catch {
+      const bMs = Math.max(
+        1,
+        Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - bStart)
+      );
+      setBridgePing({ ok: false, configured: false, latencyMs: bMs });
+    } finally {
+      setPinging(false);
+    }
+  };
+
   const loadTelemetry = async (triggerGlobalRefresh = false) => {
     setLoadingLogs(true);
     try {
       if (triggerGlobalRefresh) {
         await onRefresh();
       }
-      const rawLogs = await api.getAllAuditLogs(1000);
+      const [rawLogs, presences] = await Promise.all([
+        api.getAllAuditLogs(1000),
+        api.getUserPresences()
+      ]);
       const maxTime = Date.now() + 30000;
       const cleaned = (rawLogs || [])
         .filter((l) => {
           if (!l || String(l.id || "").startsWith("seed-log")) return false;
           const mod = String(l.module || "").toUpperCase();
-          if (mod === "API_BRIDGE_CONFIG" || mod === "API_BRIDGE_INBOX") return false;
+          if (
+            mod === "API_BRIDGE_CONFIG" ||
+            mod === "API_BRIDGE_INBOX" ||
+            mod === "USER_PRESENCE"
+          ) {
+            return false;
+          }
           const ts = new Date(l.timestamp).getTime();
           return !Number.isNaN(ts) && ts <= maxTime;
         })
@@ -432,6 +531,7 @@ export default function SuperAdminCommandCenterView({
             new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
         );
       setAuditLogs(cleaned);
+      setPresenceRows(presences || []);
       setLastSyncedAt(formatWibDateTime(new Date()));
     } catch (err) {
       console.warn("Command Center failed loading logs:", err);
@@ -439,20 +539,56 @@ export default function SuperAdminCommandCenterView({
       setLoadingLogs(false);
     }
 
+    runServerPings();
+  };
+
+  const handleClearLocalCache = async () => {
     try {
-      const resp = await fetch("/api/integrations/pull-proxy", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "CHECK_ENV_STATUS" })
-      });
-      if (resp.ok) {
-        const json = await resp.json();
-        setBridgeEnvOk(Boolean(json?.env_configured));
-      } else {
-        setBridgeEnvOk(false);
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (
+          k.startsWith("wms_local_") ||
+          k === "wms_audit_logs_cache" ||
+          k === "wms_part_barcode_cache" ||
+          k === "wms_user_presence_cache"
+        ) {
+          keysToRemove.push(k);
+        }
       }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+      await loadTelemetry(true);
+      setQuickNotice(
+        `Cache lokal dibersihkan (${keysToRemove.length} kunci) dan data disegarkan langsung dari Supabase tanpa logout.`
+      );
+      setTimeout(() => setQuickNotice(null), 5000);
     } catch {
-      setBridgeEnvOk(false);
+      setQuickNotice("Gagal membersihkan cache lokal browser.");
+    }
+  };
+
+  const handleConfirmToggleMaintenance = async () => {
+    if (!onUpdateMaintenance) return;
+    setTogglingMaint(true);
+    try {
+      const nextActive = !maintenanceConfig?.is_maintenance;
+      await onUpdateMaintenance({
+        ...maintenanceConfig,
+        is_maintenance: nextActive,
+        updated_by: currentUser.name || currentUser.username,
+        updated_at: new Date().toISOString()
+      });
+      setShowMaintConfirm(false);
+      setQuickNotice(
+        nextActive
+          ? "Mode Maintenance berhasil DIAKTIFKAN dari Command Center."
+          : "Mode Maintenance berhasil DIMATIKAN. Sistem kembali normal."
+      );
+      setTimeout(() => setQuickNotice(null), 5000);
+      await loadTelemetry(false);
+    } finally {
+      setTogglingMaint(false);
     }
   };
 
@@ -571,7 +707,7 @@ export default function SuperAdminCommandCenterView({
   ]);
 
   // =========================================================================
-  // USER LOGIN / LOGOUT SESSION TELEMETRY
+  // USER LOGIN / LOGOUT & LIVE ONLINE PRESENCE TELEMETRY
   // =========================================================================
   const userSessions = useMemo(() => {
     const todayKey = toWibDateKey(new Date());
@@ -586,10 +722,13 @@ export default function SuperAdminCommandCenterView({
         lastAction: string;
         lastTimestamp: string;
         lastTimeMs: number;
+        lastLogoutMs: number;
+        presenceTimeMs: number;
+        activeMenu: string;
         loginsToday: number;
         totalEvents: number;
         deviceHint: string;
-        status: "ACTIVE_30M" | "LOGIN_STALE" | "LOGOUT" | "AFK_TIMEOUT" | "NO_LOG";
+        status: "ONLINE_NOW" | "ACTIVE_30M" | "LOGIN_STALE" | "LOGOUT" | "AFK_TIMEOUT" | "NO_LOG";
       }
     >();
 
@@ -604,6 +743,9 @@ export default function SuperAdminCommandCenterView({
         lastAction: "-",
         lastTimestamp: "",
         lastTimeMs: 0,
+        lastLogoutMs: 0,
+        presenceTimeMs: 0,
+        activeMenu: "-",
         loginsToday: 0,
         totalEvents: 0,
         deviceHint: "-",
@@ -633,6 +775,9 @@ export default function SuperAdminCommandCenterView({
         lastAction: "-",
         lastTimestamp: "",
         lastTimeMs: 0,
+        lastLogoutMs: 0,
+        presenceTimeMs: 0,
+        activeMenu: "-",
         loginsToday: 0,
         totalEvents: 0,
         deviceHint: "-",
@@ -655,6 +800,10 @@ export default function SuperAdminCommandCenterView({
         entry.loginsToday += 1;
       }
 
+      if (act === "LOGOUT" || act === "LOGOUT_TIMEOUT") {
+        if (tsMs > entry.lastLogoutMs) entry.lastLogoutMs = tsMs;
+      }
+
       if (act === "LOGIN" || act === "LOGOUT" || act === "LOGOUT_TIMEOUT") {
         if (tsMs > entry.lastTimeMs) {
           entry.lastTimeMs = tsMs;
@@ -675,7 +824,28 @@ export default function SuperAdminCommandCenterView({
       }
     }
 
+    // Apply live USER_PRESENCE heartbeats (precise Online within 3 minutes + active tab)
+    for (const pRow of presenceRows) {
+      const det = parseLogDetails(pRow.details);
+      const entry = resolveUserEntry(pRow.operator, det);
+      if (!entry) continue;
+      const pMs = new Date(pRow.timestamp).getTime();
+      if (Number.isNaN(pMs) || pMs <= entry.presenceTimeMs) continue;
+
+      entry.presenceTimeMs = pMs;
+      if (det.currentTab) entry.activeMenu = formatTabLabel(String(det.currentTab));
+      if (det.deviceHint) entry.deviceHint = String(det.deviceHint);
+      if (pMs > entry.lastTimeMs) {
+        entry.lastTimestamp = pRow.timestamp;
+      }
+
+      if (nowMs - pMs <= 3 * 60 * 1000 && pMs >= entry.lastLogoutMs) {
+        entry.status = "ONLINE_NOW";
+      }
+    }
+
     const statusRank: Record<string, number> = {
+      ONLINE_NOW: 0,
       ACTIVE_30M: 1,
       LOGIN_STALE: 2,
       LOGOUT: 3,
@@ -686,11 +856,14 @@ export default function SuperAdminCommandCenterView({
     return Array.from(map.values()).sort((a, b) => {
       const rDiff = statusRank[a.status] - statusRank[b.status];
       if (rDiff !== 0) return rDiff;
-      return b.lastTimeMs - a.lastTimeMs;
+      return Math.max(b.lastTimeMs, b.presenceTimeMs) - Math.max(a.lastTimeMs, a.presenceTimeMs);
     });
-  }, [users, auditLogs]);
+  }, [users, auditLogs, presenceRows]);
 
-  const activeSessionsCount = userSessions.filter((u) => u.status === "ACTIVE_30M").length;
+  const onlineNowCount = userSessions.filter((u) => u.status === "ONLINE_NOW").length;
+  const activeSessionsCount = userSessions.filter(
+    (u) => u.status === "ONLINE_NOW" || u.status === "ACTIVE_30M"
+  ).length;
 
   // =========================================================================
   // CURVE CHART DATA (7 / 14 / 30 DAYS IN WIB)
@@ -1035,45 +1208,66 @@ export default function SuperAdminCommandCenterView({
           </div>
         </div>
 
-        {/* Live Health Pills */}
+        {/* Live Health & Latency Ping Pills */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-          <div className="bg-slate-800/75 border border-slate-700/80 rounded-xl p-3 flex items-center justify-between">
+          <div className="bg-slate-800/75 border border-slate-700/80 rounded-xl p-3 flex items-center justify-between gap-2">
             <div>
               <div className="text-[10px] font-mono uppercase text-slate-400">
-                Database Supabase
+                Ping Database Supabase
               </div>
-              <div className="text-xs font-black mt-0.5 text-emerald-300">
-                {isSupabaseConfigured ? "TERHUBUNG AKTIF" : "MODE LOKAL"}
+              <div className="text-xs font-black mt-0.5 flex items-center gap-1.5">
+                <span className={supabasePing.ok ? "text-emerald-300" : "text-rose-300"}>
+                  {supabasePing.ok ? `${supabasePing.latencyMs} ms` : "OFFLINE / LOKAL"}
+                </span>
+                {supabasePing.ok && supabasePing.latencyMs > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded text-[9px] font-mono ${
+                      supabasePing.latencyMs < 300
+                        ? "bg-emerald-500/20 text-emerald-300"
+                        : supabasePing.latencyMs <= 800
+                        ? "bg-amber-500/20 text-amber-300"
+                        : "bg-rose-500/20 text-rose-300"
+                    }`}
+                  >
+                    {supabasePing.latencyMs < 300
+                      ? "CEPAT"
+                      : supabasePing.latencyMs <= 800
+                      ? "SEDANG"
+                      : "LAMBAT"}
+                  </span>
+                )}
               </div>
             </div>
-            <Database className="w-4 h-4 text-emerald-400" />
+            <Database className="w-4 h-4 text-emerald-400 shrink-0" />
           </div>
 
-          <div className="bg-slate-800/75 border border-slate-700/80 rounded-xl p-3 flex items-center justify-between">
+          <div className="bg-slate-800/75 border border-slate-700/80 rounded-xl p-3 flex items-center justify-between gap-2">
             <div>
               <div className="text-[10px] font-mono uppercase text-slate-400">
-                BRIDGE API Vercel
+                Ping BRIDGE API Vercel
               </div>
-              <div
-                className={`text-xs font-black mt-0.5 ${
-                  bridgeEnvOk
-                    ? "text-sky-300"
-                    : bridgeEnvOk === false
-                    ? "text-amber-300"
-                    : "text-slate-400"
-                }`}
-              >
-                {bridgeEnvOk
-                  ? "API KEY AKTIF"
-                  : bridgeEnvOk === false
-                  ? "CEK VERCEL ENV"
-                  : "MEMERIKSA..."}
+              <div className="text-xs font-black mt-0.5 flex items-center gap-1.5">
+                <span
+                  className={
+                    bridgePing.configured
+                      ? "text-sky-300"
+                      : bridgePing.configured === false
+                      ? "text-amber-300"
+                      : "text-slate-400"
+                  }
+                >
+                  {bridgePing.configured
+                    ? `AKTIF (${bridgePing.latencyMs} ms)`
+                    : bridgePing.configured === false
+                    ? `CEK ENV (${bridgePing.latencyMs} ms)`
+                    : "MEMERIKSA..."}
+                </span>
               </div>
             </div>
-            <Server className="w-4 h-4 text-sky-400" />
+            <Server className="w-4 h-4 text-sky-400 shrink-0" />
           </div>
 
-          <div className="bg-slate-800/75 border border-slate-700/80 rounded-xl p-3 flex items-center justify-between">
+          <div className="bg-slate-800/75 border border-slate-700/80 rounded-xl p-3 flex items-center justify-between gap-2">
             <div>
               <div className="text-[10px] font-mono uppercase text-slate-400">
                 Mode Maintenance
@@ -1083,29 +1277,210 @@ export default function SuperAdminCommandCenterView({
                   maintenanceConfig?.is_maintenance ? "text-rose-300" : "text-emerald-300"
                 }`}
               >
-                {maintenanceConfig?.is_maintenance ? "SEDANG AKTIF" : "NORMAL (OFF)"}
+                {maintenanceConfig?.is_maintenance
+                  ? "SEDANG AKTIF"
+                  : maintenanceConfig?.schedule_notice_enabled
+                  ? `TERJADWAL (${maintenanceConfig.schedule_date || "-"})`
+                  : "NORMAL (OFF)"}
               </div>
             </div>
             <Wrench
-              className={`w-4 h-4 ${
+              className={`w-4 h-4 shrink-0 ${
                 maintenanceConfig?.is_maintenance ? "text-rose-400 animate-pulse" : "text-slate-400"
               }`}
             />
           </div>
 
-          <div className="bg-slate-800/75 border border-slate-700/80 rounded-xl p-3 flex items-center justify-between">
+          <div className="bg-slate-800/75 border border-slate-700/80 rounded-xl p-3 flex items-center justify-between gap-2">
             <div>
               <div className="text-[10px] font-mono uppercase text-slate-400">
-                Sesi Aktif (&lt;30 Menit)
+                User Online Sekarang
               </div>
-              <div className="text-xs font-black mt-0.5 text-indigo-300">
-                {activeSessionsCount} dari {(users || []).length} Akun
+              <div className="text-xs font-black mt-0.5 text-emerald-300">
+                {onlineNowCount} Online | {activeSessionsCount} Aktif (&lt;30m)
               </div>
             </div>
-            <Users className="w-4 h-4 text-indigo-400" />
+            <Users className="w-4 h-4 text-indigo-400 shrink-0" />
+          </div>
+        </div>
+
+        {/* Super Admin Quick Control Action Bar */}
+        <div className="pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+            <span className="font-mono font-bold text-slate-400 uppercase text-[10px]">
+              Kendali Cepat:
+            </span>
+            {maintenanceConfig?.schedule_notice_enabled && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-400/30 font-mono text-[10px]">
+                <Calendar className="w-3 h-3" />
+                <span>
+                  Jadwal Maint: {maintenanceConfig.schedule_date}{" "}
+                  {maintenanceConfig.schedule_start_time}-{maintenanceConfig.schedule_end_time}
+                </span>
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={runServerPings}
+              disabled={pinging}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-sky-300 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Gauge className={`w-3.5 h-3.5 ${pinging ? "animate-spin" : ""}`} />
+              <span>{pinging ? "Menguji Ping..." : "Uji Ping Server"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleClearLocalCache}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-amber-400" />
+              <span>Segarkan Cache Lokal</span>
+            </button>
+            {onUpdateMaintenance && (
+              <button
+                type="button"
+                onClick={() => setShowMaintConfirm(true)}
+                className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${
+                  maintenanceConfig?.is_maintenance
+                    ? "bg-rose-600 hover:bg-rose-500 border-rose-500 text-white"
+                    : "bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/40 text-amber-200"
+                }`}
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span>
+                  {maintenanceConfig?.is_maintenance
+                    ? "Matikan Maintenance"
+                    : "Aktifkan Maintenance"}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                downloadCommandCenterReportPdf({
+                  generatedBy: currentUser.name || currentUser.username,
+                  generatedAtWib: formatWibDateTime(new Date()),
+                  supabasePing,
+                  bridgePing: {
+                    ok: bridgePing.ok,
+                    configured: Boolean(bridgePing.configured),
+                    latencyMs: bridgePing.latencyMs
+                  },
+                  maintenanceActive: Boolean(maintenanceConfig?.is_maintenance),
+                  maintenanceScheduleText: maintenanceConfig?.schedule_notice_enabled
+                    ? `Terjadwal ${maintenanceConfig.schedule_date || ""} ${maintenanceConfig.schedule_start_time || ""}-${maintenanceConfig.schedule_end_time || ""}`
+                    : "Tidak ada jadwal aktif",
+                  onlineUsersCount: onlineNowCount,
+                  totalUsersCount: (users || []).length,
+                  kpis: [
+                    {
+                      label: "Master Sparepart",
+                      value: `${(parts || []).length.toLocaleString("id-ID")} Item`,
+                      note: `${metrics.lowStockParts.length} stok kritis/rendah`
+                    },
+                    {
+                      label: "Receiving Inbound",
+                      value: `${(receivingList || []).length.toLocaleString("id-ID")} Dokumen`,
+                      note: `${metrics.pendingReceivings.length} dokumen berstatus Pending QC`
+                    },
+                    {
+                      label: "Estimasi Stok Gudang",
+                      value: `${metrics.estimatedRemainingQty.toLocaleString("id-ID")} Qty`,
+                      note: `Masuk ${metrics.totalInboundQty.toLocaleString("id-ID")} | Keluar ${metrics.totalOutboundQty.toLocaleString("id-ID")}`
+                    },
+                    {
+                      label: "TUG 5 Permintaan",
+                      value: `${metrics.tug5List.length.toLocaleString("id-ID")} Dokumen`,
+                      note: `${metrics.tug5Pending.length} belum lengkap 4 TTD`
+                    },
+                    {
+                      label: "TUG 6 Critical",
+                      value: `${(materialRequestsTUG6 || []).length.toLocaleString("id-ID")} Dokumen`,
+                      note: `${metrics.tug6Pending.length} menunggu persetujuan`
+                    },
+                    {
+                      label: "Dispatch TUG 8",
+                      value: `${(dispatchList || []).length.toLocaleString("id-ID")} Pengiriman`,
+                      note: `${metrics.activeVessels} kapal armada aktif`
+                    },
+                    {
+                      label: "Retur TUG 10",
+                      value: `${(materialReturns || []).length.toLocaleString("id-ID")} Dokumen`,
+                      note: `${metrics.activeReturns.length} aktif diproses`
+                    },
+                    {
+                      label: "BRIDGE API & Audit Log",
+                      value: `${auditLogs.length.toLocaleString("id-ID")} Catatan`,
+                      note: `${metrics.bridgeLogsCount} aktivitas BRIDGE API`
+                    }
+                  ],
+                  sessions: userSessions.map((u) => ({
+                    name: u.name,
+                    role: u.role,
+                    statusLabel:
+                      u.status === "ONLINE_NOW"
+                        ? "ONLINE SEKARANG"
+                        : u.status === "ACTIVE_30M"
+                        ? "AKTIF (<30m)"
+                        : u.status === "LOGIN_STALE"
+                        ? "LOGIN (>30m)"
+                        : u.status === "AFK_TIMEOUT"
+                        ? "AFK 30M"
+                        : u.status === "LOGOUT"
+                        ? "LOGOUT"
+                        : "BELUM ADA LOG",
+                    activeMenu: u.activeMenu,
+                    lastSeenWib: u.lastTimestamp ? formatWibDateTime(u.lastTimestamp) : "-",
+                    loginsToday: u.loginsToday
+                  })),
+                  pendingReceivings: metrics.pendingReceivings.map((r) => ({
+                    poNumber: r.purchase_order_num || r.spk_number || r.id,
+                    date: r.received_date || "-",
+                    itemCount: (r.items || []).length
+                  })),
+                  lowStockParts: metrics.lowStockParts.map((p) => ({
+                    partName: p.part_name,
+                    stock: Number(p.current_stock || 0),
+                    unit: p.unit || "PCS"
+                  })),
+                  recentLogs: auditLogs.slice(0, 20).map((l) => {
+                    const d = parseLogDetails(l.details);
+                    return {
+                      timeWib: formatWibDateTime(l.timestamp),
+                      category: classifyLog(l),
+                      action: l.action || "-",
+                      operator: l.operator || "-",
+                      summary: d.message || d.reason || String(l.details || "-").slice(0, 100)
+                    };
+                  })
+                })
+              }
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black flex items-center gap-1.5 cursor-pointer shadow-xs"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Unduh Laporan PDF</span>
+            </button>
           </div>
         </div>
       </div>
+
+      {quickNotice && (
+        <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-xl px-4 py-2.5 text-xs font-bold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{quickNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setQuickNotice(null)}
+            className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* ================================================================= */}
       {/* 2. EIGHT CLICKABLE CROSS-MODULE KPI CARDS                         */}
@@ -1619,7 +1994,7 @@ export default function SuperAdminCommandCenterView({
                 <span>Pantauan Sesi Login &amp; Logout Semua Akun</span>
               </h3>
               <p className="text-[11px] text-slate-500">
-                Status aktif dihitung dari catatan LOGIN terakhir dalam 30 menit tanpa LOGOUT sesudahnya.
+                Status ONLINE SEKARANG mendeteksi tab aktif tiap 2 menit sekaligus menampilkan menu yang sedang dibuka.
               </p>
             </div>
             <button
@@ -1638,9 +2013,9 @@ export default function SuperAdminCommandCenterView({
                 <tr>
                   <th className="px-4 py-2.5">Akun &amp; Role</th>
                   <th className="px-4 py-2.5">Status Sesi</th>
-                  <th className="px-4 py-2.5">Waktu Terakhir (WIB)</th>
-                  <th className="px-4 py-2.5 text-center">Login Hari Ini</th>
-                  <th className="px-4 py-2.5">Perangkat</th>
+                  <th className="px-4 py-2.5">Menu Dibuka</th>
+                  <th className="px-4 py-2.5">Terakhir (WIB)</th>
+                  <th className="px-4 py-2.5 text-center">Login</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1648,14 +2023,29 @@ export default function SuperAdminCommandCenterView({
                   <tr key={u.key} className="hover:bg-slate-50/80">
                     <td className="px-4 py-2.5">
                       <div className="font-bold text-slate-900">{u.name}</div>
-                      <div className="text-[10px] font-mono text-slate-500">
-                        @{u.username} | {u.role}
+                      <div className="text-[10px] font-mono text-slate-500 flex items-center gap-1.5">
+                        <span>@{u.username} | {u.role}</span>
+                        {u.deviceHint !== "-" && (
+                          <span className="inline-flex items-center gap-0.5 text-slate-400">
+                            {u.deviceHint === "Mobile" ? (
+                              <Smartphone className="w-3 h-3 text-sky-600" />
+                            ) : (
+                              <Monitor className="w-3 h-3 text-slate-400" />
+                            )}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-2.5">
+                      {u.status === "ONLINE_NOW" && (
+                        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-mono font-black shadow-2xs">
+                          <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
+                          ONLINE SEKARANG
+                        </span>
+                      )}
                       {u.status === "ACTIVE_30M" && (
                         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-mono font-bold">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                           AKTIF (&lt;30m)
                         </span>
                       )}
@@ -1683,21 +2073,14 @@ export default function SuperAdminCommandCenterView({
                         </span>
                       )}
                     </td>
+                    <td className="px-4 py-2.5 text-[11px] font-semibold text-sky-800 whitespace-nowrap">
+                      {u.activeMenu !== "-" ? u.activeMenu : "-"}
+                    </td>
                     <td className="px-4 py-2.5 font-mono text-[11px] text-slate-600 whitespace-nowrap">
                       {u.lastTimestamp ? formatWibDateTime(u.lastTimestamp) : "-"}
                     </td>
                     <td className="px-4 py-2.5 text-center font-mono font-black text-indigo-700">
                       {u.loginsToday}x
-                    </td>
-                    <td className="px-4 py-2.5 text-[11px] text-slate-500">
-                      <span className="inline-flex items-center gap-1">
-                        {u.deviceHint === "Mobile" ? (
-                          <Smartphone className="w-3.5 h-3.5 text-sky-600" />
-                        ) : u.deviceHint === "Desktop" ? (
-                          <Monitor className="w-3.5 h-3.5 text-slate-500" />
-                        ) : null}
-                        <span>{u.deviceHint}</span>
-                      </span>
                     </td>
                   </tr>
                 ))}
@@ -1957,10 +2340,12 @@ export default function SuperAdminCommandCenterView({
                       <td className="px-4 py-2.5 font-mono font-bold whitespace-nowrap">
                         <span
                           className={
-                            actUpper === "LOGIN"
+                            actUpper === "LOGIN" || actUpper.startsWith("CREATE_")
                               ? "text-emerald-700"
-                              : actUpper.includes("LOGOUT")
+                              : actUpper.includes("LOGOUT") || actUpper.startsWith("DELETE_")
                               ? "text-rose-700"
+                              : actUpper.startsWith("UPDATE_")
+                              ? "text-sky-700"
                               : "text-slate-800"
                           }
                         >
@@ -2103,6 +2488,73 @@ export default function SuperAdminCommandCenterView({
                 className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
               >
                 Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* SAFE CONFIRMATION MODAL FOR QUICK MAINTENANCE TOGGLE              */}
+      {/* ================================================================= */}
+      {showMaintConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !togglingMaint && setShowMaintConfirm(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-slate-900 text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2 font-black text-sm">
+                <Power className="w-4 h-4 text-amber-400" />
+                <span>Konfirmasi Kendali Mode Maintenance</span>
+              </div>
+              <button
+                type="button"
+                disabled={togglingMaint}
+                onClick={() => setShowMaintConfirm(false)}
+                className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-700 leading-relaxed">
+              {maintenanceConfig?.is_maintenance ? (
+                <p>
+                  Anda akan <strong>MEMATIKAN</strong> Mode Maintenance. Seluruh pengguna WMS akan kembali dapat login dan mengakses aplikasi seperti biasa.
+                </p>
+              ) : (
+                <p>
+                  Anda akan <strong>MENGAKTIFKAN</strong> Mode Maintenance sekarang. Pengguna selain Super Admin akan dialihkan ke layar Maintenance sampai Anda mematikannya kembali.
+                </p>
+              )}
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={togglingMaint}
+                onClick={() => setShowMaintConfirm(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={togglingMaint}
+                onClick={handleConfirmToggleMaintenance}
+                className={`px-4 py-2 rounded-xl text-white text-xs font-black cursor-pointer ${
+                  maintenanceConfig?.is_maintenance
+                    ? "bg-emerald-600 hover:bg-emerald-700"
+                    : "bg-rose-600 hover:bg-rose-700"
+                }`}
+              >
+                {togglingMaint
+                  ? "Memproses..."
+                  : maintenanceConfig?.is_maintenance
+                  ? "Ya, Matikan Maintenance"
+                  : "Ya, Aktifkan Maintenance"}
               </button>
             </div>
           </div>

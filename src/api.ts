@@ -2609,23 +2609,42 @@ export const api = {
   },
 
   async createUser(data: Partial<User>): Promise<User> {
-    return fetcher<User>("/api/users", {
+    const res = await fetcher<User>("/api/users", {
       method: "POST",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("USER_MANAGEMENT", "CREATE_USER", {
+      target_id: res?.id,
+      username: res?.username || data.username,
+      role: res?.role || data.role,
+      message: `Menambahkan akun user ${res?.name || data.name || data.username || ""}`
+    });
+    return res;
   },
 
   async updateUser(id: string, data: Partial<User>): Promise<User> {
-    return fetcher<User>(`/api/users/${id}`, {
+    const res = await fetcher<User>(`/api/users/${id}`, {
       method: "PUT",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("USER_MANAGEMENT", "UPDATE_USER", {
+      target_id: id,
+      username: res?.username || data.username,
+      role: res?.role || data.role,
+      message: `Memperbarui akun user ${res?.name || data.name || id}`
+    });
+    return res;
   },
 
   async deleteUser(id: string): Promise<{ success: boolean; id: string }> {
-    return fetcher<{ success: boolean; id: string }>(`/api/users/${id}`, {
+    const res = await fetcher<{ success: boolean; id: string }>(`/api/users/${id}`, {
       method: "DELETE",
     });
+    api.recordCrudAudit("USER_MANAGEMENT", "DELETE_USER", {
+      target_id: id,
+      message: `Menghapus akun user ID ${id}`
+    });
+    return res;
   },
 
   // Inventory / Spare parts
@@ -2727,23 +2746,43 @@ export const api = {
   },
 
   async createSparePart(data: Partial<SparePart>): Promise<SparePart> {
-    return fetcher<SparePart>("/api/inventory", {
+    const res = await fetcher<SparePart>("/api/inventory", {
       method: "POST",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("INVENTORY", "CREATE_PART", {
+      target_id: res?.id,
+      part_name: res?.part_name || data.part_name,
+      part_number: res?.part_number || data.part_number,
+      stock: res?.current_stock ?? data.current_stock,
+      message: `Menambahkan Master Sparepart: ${res?.part_name || data.part_name || "-"} (${res?.part_number || data.part_number || "-"})`
+    });
+    return res;
   },
 
   async updateSparePart(id: string, data: Partial<SparePart>): Promise<SparePart> {
-    return fetcher<SparePart>(`/api/inventory/${id}`, {
+    const res = await fetcher<SparePart>(`/api/inventory/${id}`, {
       method: "PUT",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("INVENTORY", "UPDATE_PART", {
+      target_id: id,
+      part_name: res?.part_name || data.part_name,
+      stock: res?.current_stock ?? data.current_stock,
+      message: `Memperbarui Master Sparepart: ${res?.part_name || data.part_name || id}`
+    });
+    return res;
   },
 
   async deleteSparePart(id: string): Promise<{ success: boolean; message: string }> {
-    return fetcher<{ success: boolean; message: string }>(`/api/inventory/${id}`, {
+    const res = await fetcher<{ success: boolean; message: string }>(`/api/inventory/${id}`, {
       method: "DELETE",
     });
+    api.recordCrudAudit("INVENTORY", "DELETE_PART", {
+      target_id: id,
+      message: `Menghapus Master Sparepart ID ${id}`
+    });
+    return res;
   },
 
   async batchUpsertSpareParts(partsToUpsert: Partial<SparePart>[]): Promise<SparePart[]> {
@@ -2959,10 +2998,18 @@ export const api = {
   },
 
   async createReceiving(data: Partial<InboundReceiving>): Promise<InboundReceiving> {
-    return fetcher<InboundReceiving>("/api/receiving", {
+    const res = await fetcher<InboundReceiving>("/api/receiving", {
       method: "POST",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("RECEIVING", "CREATE_RECEIVING", {
+      target_id: res?.id,
+      po_number: res?.purchase_order_num || data.purchase_order_num,
+      status: res?.status || data.status,
+      item_count: Array.isArray(res?.items || data.items) ? (res?.items || data.items || []).length : 0,
+      message: `Membuat Receiving Inbound PO/SPK ${res?.purchase_order_num || data.purchase_order_num || "-"} (${res?.status || data.status || "Pending"})`
+    });
+    return res;
   },
 
   async createReceivingBatch(data: Partial<InboundReceiving>[]): Promise<InboundReceiving[]> {
@@ -2973,16 +3020,28 @@ export const api = {
   },
 
   async updateReceiving(id: string, data: Partial<InboundReceiving>): Promise<InboundReceiving> {
-    return fetcher<InboundReceiving>(`/api/receiving/${id}`, {
+    const res = await fetcher<InboundReceiving>(`/api/receiving/${id}`, {
       method: "PUT",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("RECEIVING", "UPDATE_RECEIVING", {
+      target_id: id,
+      po_number: res?.purchase_order_num || data.purchase_order_num,
+      status: res?.status || data.status,
+      message: `Memperbarui / Verifikasi Receiving PO/SPK ${res?.purchase_order_num || data.purchase_order_num || id} -> Status ${res?.status || data.status || "-"}`
+    });
+    return res;
   },
 
   async deleteReceiving(id: string): Promise<{ success: boolean }> {
-    return fetcher<{ success: boolean }>(`/api/receiving/${id}`, {
+    const res = await fetcher<{ success: boolean }>(`/api/receiving/${id}`, {
       method: "DELETE"
     });
+    api.recordCrudAudit("RECEIVING", "DELETE_RECEIVING", {
+      target_id: id,
+      message: `Menghapus dokumen Receiving ID ${id}`
+    });
+    return res;
   },
 
   // Dispatch (Outbound)
@@ -2991,23 +3050,42 @@ export const api = {
   },
 
   async createDispatch(data: Partial<OutboundDispatch>): Promise<OutboundDispatch> {
-    return fetcher<OutboundDispatch>("/api/dispatch", {
+    const res = await fetcher<OutboundDispatch>("/api/dispatch", {
       method: "POST",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("DISPATCH", "CREATE_DISPATCH", {
+      target_id: res?.id,
+      tug8_number: res?.tug8_number || data.tug8_number || res?.dispatch_number,
+      vessel_name: res?.vessel_name || data.vessel_name,
+      message: `Membuat Dispatch TUG 8 ${res?.tug8_number || res?.dispatch_number || "-"} untuk ${res?.vessel_name || data.vessel_name || "-"}`
+    });
+    return res;
   },
 
   async updateDispatch(id: string, data: Partial<OutboundDispatch>): Promise<OutboundDispatch> {
-    return fetcher<OutboundDispatch>(`/api/dispatch/${id}`, {
+    const res = await fetcher<OutboundDispatch>(`/api/dispatch/${id}`, {
       method: "PUT",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("DISPATCH", "UPDATE_DISPATCH", {
+      target_id: id,
+      tug8_number: res?.tug8_number || data.tug8_number || res?.dispatch_number,
+      status: res?.status || data.status,
+      message: `Memperbarui / TTD Dispatch TUG 8 ${res?.tug8_number || res?.dispatch_number || id}`
+    });
+    return res;
   },
 
   async deleteDispatch(id: string): Promise<{ success: boolean }> {
-    return fetcher<{ success: boolean }>(`/api/dispatch/${id}`, {
+    const res = await fetcher<{ success: boolean }>(`/api/dispatch/${id}`, {
       method: "DELETE"
     });
+    api.recordCrudAudit("DISPATCH", "DELETE_DISPATCH", {
+      target_id: id,
+      message: `Menghapus dokumen Dispatch ID ${id}`
+    });
+    return res;
   },
 
   async logDispatchAction(id: string, action: "Printed" | "Downloaded" | "Edited" | "Created" | "Picked" | "Packed" | "Dispatched" | "Delivered"): Promise<{ success: boolean }> {
@@ -3090,10 +3168,18 @@ export const api = {
   },
 
   async createMaterialRequest(data: Partial<MaterialRequest>): Promise<MaterialRequest> {
-    return fetcher<MaterialRequest>("/api/material-requests", {
+    const res = await fetcher<MaterialRequest>("/api/material-requests", {
       method: "POST",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("TUG5", "CREATE_TUG5", {
+      target_id: res?.id,
+      tug5_number: res?.tug5_number || data.tug5_number,
+      spk_number: res?.work_order_ref || data.work_order_ref,
+      vessel_name: res?.vessel_name || data.vessel_name,
+      message: `Membuat TUG 5 ${res?.tug5_number || data.tug5_number || "-"} (${res?.vessel_name || data.vessel_name || "-"})`
+    });
+    return res;
   },
 
   async createMaterialRequestBatch(data: Partial<MaterialRequest>[]): Promise<MaterialRequest[]> {
@@ -3104,16 +3190,28 @@ export const api = {
   },
 
   async updateMaterialRequest(id: string, data: Partial<MaterialRequest>): Promise<MaterialRequest> {
-    return fetcher<MaterialRequest>(`/api/material-requests/${id}`, {
+    const res = await fetcher<MaterialRequest>(`/api/material-requests/${id}`, {
       method: "PUT",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("TUG5", "UPDATE_TUG5", {
+      target_id: id,
+      tug5_number: res?.tug5_number || data.tug5_number,
+      status: res?.status || data.status,
+      message: `Memperbarui / TTD TUG 5 ${res?.tug5_number || data.tug5_number || id}`
+    });
+    return res;
   },
 
   async deleteMaterialRequest(id: string): Promise<{ success: boolean; id: string }> {
-    return fetcher<{ success: boolean; id: string }>(`/api/material-requests/${id}`, {
+    const res = await fetcher<{ success: boolean; id: string }>(`/api/material-requests/${id}`, {
       method: "DELETE",
     });
+    api.recordCrudAudit("TUG5", "DELETE_TUG5", {
+      target_id: id,
+      message: `Menghapus dokumen TUG 5 ID ${id}`
+    });
+    return res;
   },
 
   async logMaterialRequestAction(id: string, action: "Printed" | "Downloaded"): Promise<{ success: boolean }> {
@@ -3129,10 +3227,17 @@ export const api = {
   },
 
   async createMaterialRequestTUG6(data: Partial<MaterialRequest>): Promise<MaterialRequest> {
-    return fetcher<MaterialRequest>("/api/material-requests-tug6", {
+    const res = await fetcher<MaterialRequest>("/api/material-requests-tug6", {
       method: "POST",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("TUG6", "CREATE_TUG6", {
+      target_id: res?.id,
+      tug6_number: res?.tug6_number || data.tug6_number,
+      vessel_name: res?.vessel_name || data.vessel_name,
+      message: `Membuat TUG 6 Critical ${res?.tug6_number || data.tug6_number || "-"} (${res?.vessel_name || data.vessel_name || "-"})`
+    });
+    return res;
   },
 
   async createMaterialRequestTUG6Batch(data: Partial<MaterialRequest>[]): Promise<MaterialRequest[]> {
@@ -3143,16 +3248,27 @@ export const api = {
   },
 
   async updateMaterialRequestTUG6(id: string, data: Partial<MaterialRequest>): Promise<MaterialRequest> {
-    return fetcher<MaterialRequest>(`/api/material-requests-tug6/${id}`, {
+    const res = await fetcher<MaterialRequest>(`/api/material-requests-tug6/${id}`, {
       method: "PUT",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("TUG6", "UPDATE_TUG6", {
+      target_id: id,
+      tug6_number: res?.tug6_number || data.tug6_number,
+      message: `Memperbarui / TTD TUG 6 Critical ${res?.tug6_number || data.tug6_number || id}`
+    });
+    return res;
   },
 
   async deleteMaterialRequestTUG6(id: string): Promise<{ success: boolean; id: string }> {
-    return fetcher<{ success: boolean; id: string }>(`/api/material-requests-tug6/${id}`, {
+    const res = await fetcher<{ success: boolean; id: string }>(`/api/material-requests-tug6/${id}`, {
       method: "DELETE",
     });
+    api.recordCrudAudit("TUG6", "DELETE_TUG6", {
+      target_id: id,
+      message: `Menghapus dokumen TUG 6 ID ${id}`
+    });
+    return res;
   },
 
   async clearAllMaterialRequestsTUG6(): Promise<{ success: boolean; count: number }> {
@@ -3174,23 +3290,42 @@ export const api = {
   },
 
   async createMaterialReturn(data: Partial<MaterialReturn>): Promise<MaterialReturn> {
-    return fetcher<MaterialReturn>("/api/material-returns", {
+    const res = await fetcher<MaterialReturn>("/api/material-returns", {
       method: "POST",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("TUG10", "CREATE_TUG10", {
+      target_id: res?.id,
+      tug10_number: res?.tug10_number || data.tug10_number,
+      vessel_name: res?.vessel_name || data.vessel_name,
+      message: `Membuat Retur TUG 10 ${res?.tug10_number || data.tug10_number || "-"} (${res?.vessel_name || data.vessel_name || "-"})`
+    });
+    return res;
   },
 
   async updateMaterialReturn(id: string, data: Partial<MaterialReturn>): Promise<MaterialReturn> {
-    return fetcher<MaterialReturn>(`/api/material-returns/${id}`, {
+    const res = await fetcher<MaterialReturn>(`/api/material-returns/${id}`, {
       method: "PUT",
       body: JSON.stringify(data),
     });
+    api.recordCrudAudit("TUG10", "UPDATE_TUG10", {
+      target_id: id,
+      tug10_number: res?.tug10_number || data.tug10_number,
+      status: res?.status || data.status,
+      message: `Memperbarui Retur TUG 10 ${res?.tug10_number || data.tug10_number || id}`
+    });
+    return res;
   },
 
   async deleteMaterialReturn(id: string): Promise<{ success: boolean; id: string }> {
-    return fetcher<{ success: boolean; id: string }>(`/api/material-returns/${id}`, {
+    const res = await fetcher<{ success: boolean; id: string }>(`/api/material-returns/${id}`, {
       method: "DELETE",
     });
+    api.recordCrudAudit("TUG10", "DELETE_TUG10", {
+      target_id: id,
+      message: `Menghapus dokumen Retur TUG 10 ID ${id}`
+    });
+    return res;
   },
 
   async logMaterialReturnAction(id: string, action: "Printed" | "Downloaded"): Promise<{ success: boolean }> {
@@ -3421,12 +3556,163 @@ export const api = {
     }
   },
 
+  recordCrudAudit(module: string, action: string, details: Record<string, any>): void {
+    let operatorName = currentUsername || "System";
+    try {
+      const rawAuth = localStorage.getItem("wms_auth_user");
+      if (rawAuth) {
+        const parsed = JSON.parse(rawAuth);
+        if (parsed?.name) operatorName = parsed.name;
+        else if (parsed?.username) operatorName = parsed.username;
+      }
+    } catch {
+      // ignore
+    }
+    this.recordAuditLog({
+      action,
+      module,
+      operator: operatorName,
+      details: {
+        ...details,
+        username: currentUsername || operatorName
+      }
+    }).catch(() => {});
+  },
+
+  async upsertUserPresence(payload: {
+    username: string;
+    name: string;
+    role: string;
+    currentTab: string;
+    deviceHint: string;
+  }): Promise<void> {
+    const cleanUser = String(payload.username || "").trim().toLowerCase();
+    if (!cleanUser) return;
+
+    const presenceAction = `PRESENCE_${cleanUser.replace(/[^a-z0-9_.-]/g, "_").toUpperCase()}`;
+    const now = new Date().toISOString();
+    const detailsStr = JSON.stringify({
+      username: cleanUser,
+      name: payload.name || payload.username,
+      role: payload.role,
+      currentTab: payload.currentTab,
+      deviceHint: payload.deviceHint,
+      lastSeenAt: now
+    });
+
+    // Save local cache fallback
+    try {
+      const raw = localStorage.getItem("wms_user_presence_cache");
+      const map = raw ? JSON.parse(raw) : {};
+      map[cleanUser] = {
+        action: presenceAction,
+        module: "USER_PRESENCE",
+        operator: payload.name || payload.username,
+        details: detailsStr,
+        timestamp: now
+      };
+      localStorage.setItem("wms_user_presence_cache", JSON.stringify(map));
+    } catch {
+      // ignore
+    }
+
+    if (!isSupabaseConfigured) return;
+
+    try {
+      const { data: existing } = await supabase
+        .from("audit_logs")
+        .select("id")
+        .eq("module", "USER_PRESENCE")
+        .eq("action", presenceAction)
+        .limit(1);
+
+      if (existing && existing.length > 0 && existing[0]?.id) {
+        await supabase
+          .from("audit_logs")
+          .update({
+            operator: payload.name || payload.username,
+            details: detailsStr,
+            timestamp: now
+          })
+          .eq("id", existing[0].id);
+      } else {
+        await supabase.from("audit_logs").insert([
+          {
+            action: presenceAction,
+            module: "USER_PRESENCE",
+            operator: payload.name || payload.username,
+            details: detailsStr,
+            timestamp: now
+          }
+        ]);
+      }
+    } catch (err) {
+      console.warn("Presence heartbeat skipped:", err);
+    }
+  },
+
+  async getUserPresences(): Promise<MaintenanceLog[]> {
+    if (isSupabaseConfigured) {
+      try {
+        const { data, error } = await supabase
+          .from("audit_logs")
+          .select("*")
+          .eq("module", "USER_PRESENCE")
+          .order("timestamp", { ascending: false })
+          .limit(100);
+        if (!error && Array.isArray(data)) {
+          return data.map((d: any) => ({
+            id: d.id,
+            action: d.action,
+            module: d.module,
+            operator: d.operator || "Unknown",
+            timestamp: d.timestamp,
+            details: d.details
+          }));
+        }
+      } catch (err) {
+        console.warn("Error fetching user presences:", err);
+      }
+    }
+    try {
+      const raw = localStorage.getItem("wms_user_presence_cache");
+      if (raw) return Object.values(JSON.parse(raw));
+    } catch {
+      // ignore
+    }
+    return [];
+  },
+
+  async pingSupabase(): Promise<{ ok: boolean; latencyMs: number; checkedAt: string }> {
+    const start = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (!isSupabaseConfigured) {
+      return { ok: false, latencyMs: 0, checkedAt: new Date().toISOString() };
+    }
+    try {
+      const { error } = await supabase.from("users").select("id").limit(1);
+      const end = typeof performance !== "undefined" ? performance.now() : Date.now();
+      return {
+        ok: !error,
+        latencyMs: Math.max(1, Math.round(end - start)),
+        checkedAt: new Date().toISOString()
+      };
+    } catch {
+      const end = typeof performance !== "undefined" ? performance.now() : Date.now();
+      return {
+        ok: false,
+        latencyMs: Math.max(1, Math.round(end - start)),
+        checkedAt: new Date().toISOString()
+      };
+    }
+  },
+
   async getAllAuditLogs(limit: number = 500): Promise<MaintenanceLog[]> {
     if (isSupabaseConfigured) {
       try {
         const { data, error } = await supabase
           .from("audit_logs")
           .select("*")
+          .neq("module", "USER_PRESENCE")
           .order("timestamp", { ascending: false })
           .limit(limit);
 

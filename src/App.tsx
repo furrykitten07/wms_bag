@@ -226,6 +226,28 @@ export default function App() {
     }
   }, [isViewer, currentTab]);
 
+  // Lightweight Online Presence Heartbeat (1 single row per user in audit_logs, never bloats logs)
+  useEffect(() => {
+    if (!isAuthenticated || !currentUser?.username) return;
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+    const deviceHint = /mobile|android|iphone/i.test(ua) ? "Mobile" : "Desktop";
+
+    const sendHeartbeat = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      api.upsertUserPresence({
+        username: currentUser.username,
+        name: currentUser.name || currentUser.username,
+        role: String(currentUser.role || "-"),
+        currentTab,
+        deviceHint
+      }).catch(() => {});
+    };
+
+    sendHeartbeat();
+    const interval = setInterval(sendHeartbeat, 120000);
+    return () => clearInterval(interval);
+  }, [isAuthenticated, currentUser?.username, currentUser?.name, currentUser?.role, currentTab]);
+
   const bootApp = async () => {
     setLoading(true);
     setError(null);
@@ -1767,6 +1789,7 @@ export default function App() {
               materialRequestsTUG6={materialRequestsTUG6}
               materialReturns={materialReturns}
               maintenanceConfig={maintenanceConfig}
+              onUpdateMaintenance={handleUpdateMaintenance}
               onNavigateTab={setCurrentTab}
               onRefresh={syncAllTables}
             />
