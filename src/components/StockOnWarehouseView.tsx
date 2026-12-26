@@ -1320,12 +1320,12 @@ export default function StockOnWarehouseView({
                     <div className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-gradient-to-r from-white via-white to-slate-50/60">
                       
                       {/* Left: Identitas PO & SPK */}
-                      <div className="flex items-start gap-3.5">
+                      <div className="flex items-start gap-3.5 flex-1 min-w-0">
                         <div className="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center font-mono font-bold text-slate-700 text-sm shrink-0">
                           {idx + 1}
                         </div>
 
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             {group.sourceType === "RETURN" ? (
                               <span className="font-mono text-sm font-black tracking-tight bg-purple-50 text-purple-900 px-2 py-0.5 rounded-md border border-purple-200">
@@ -1361,35 +1361,33 @@ export default function StockOnWarehouseView({
                             )}
                           </div>
 
-                          <div className="flex items-center gap-3 mt-2 text-xs text-slate-500 flex-wrap">
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-2 text-xs text-slate-500">
                             <div className="flex items-center gap-1.5 font-medium">
-                              <Truck className="w-3.5 h-3.5 text-slate-400" />
+                              <Truck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                               <span>
                                 {group.sourceType === "RETURN" ? "Sumber: " : "Vendor: "}
                                 <strong className="text-slate-700">{group.sourceType === "RETURN" ? "Retur Armada (TUG 10)" : group.vendorName}</strong>
                               </span>
                             </div>
-                            <span>&bull;</span>
                             <div className="flex items-center gap-1.5 font-medium">
-                              <Ship className="w-3.5 h-3.5 text-slate-400" />
+                              <Ship className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                               <span>
                                 {group.sourceType === "RETURN" ? "Kapal Asal: " : "Kapal Target: "}
                                 <strong className="text-slate-700">{group.vesselName}</strong>
                               </span>
                             </div>
-                            <span>&bull;</span>
-                            <div className="flex items-center gap-2 font-medium font-mono flex-wrap">
-                              <div className="flex items-center gap-1.5">
-                                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                            <div className="flex items-center gap-2 font-medium font-mono">
+                              <div className="flex items-center gap-1.5 whitespace-nowrap">
+                                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                 <span>Tgl Masuk: {group.receivedDate ? group.receivedDate.split("T")[0] : "-"}</span>
                               </div>
                               {group.sourceType === "RETURN" ? (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold font-mono bg-purple-50 text-purple-700 border border-purple-200">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold font-mono bg-purple-50 text-purple-700 border border-purple-200 whitespace-nowrap">
                                   <RotateCcw className="w-3 h-3 text-purple-600" />
                                   <span>Pengembalian Barang</span>
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold font-mono bg-sky-50 text-sky-700 border border-sky-200">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold font-mono bg-sky-50 text-sky-700 border border-sky-200 whitespace-nowrap">
                                   <ArrowDownLeft className="w-3 h-3 text-sky-600" />
                                   <span>Receiving</span>
                                 </span>
@@ -1399,36 +1397,37 @@ export default function StockOnWarehouseView({
                         </div>
                       </div>
 
-                      {/* Right: Balance Metrics & Action */}
-                      <div className="flex items-center gap-4 self-end lg:self-center flex-wrap">
+                      {/* Right: Balance Metrics & Action (Aligned in 1 Clean Horizontal Row on Desktop) */}
+                      <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-3 shrink-0 self-stretch lg:self-center">
                         
                         {/* Progress Bar & Numerical Balance */}
-                        <div className="flex items-center gap-3 bg-white px-3.5 py-2 rounded-xl border border-slate-200 shadow-2xs font-mono">
-                          <div className="text-right">
-                            <div className="text-[10px] text-slate-400 uppercase font-bold">
+                        <div className="flex items-center gap-3.5 bg-white px-3.5 py-2.5 rounded-xl border border-slate-200 shadow-2xs font-mono shrink-0">
+                          <div className="flex flex-col justify-center text-right min-w-[104px]">
+                            <div className="text-[9.5px] leading-none text-slate-400 uppercase font-bold mb-1 whitespace-nowrap">
                               Masuk vs Terkirim
                             </div>
-                            <div className="text-xs font-bold text-slate-700">
+                            <div className="text-sm leading-none font-black text-slate-700 whitespace-nowrap">
                               <span className="text-blue-700">{group.totalReceived}</span>
                               <span className="text-slate-300 mx-1">/</span>
-                              <span className="text-indigo-700">{group.totalDispatched} Kirim</span>
+                              <span className="text-indigo-700">{group.totalDispatched}</span>
+                              <span className="text-[10px] font-semibold text-indigo-600 ml-1">Kirim</span>
                             </div>
                           </div>
 
-                          <div className="w-px h-8 bg-slate-200"></div>
+                          <div className="w-px h-8 bg-slate-200 shrink-0"></div>
 
-                          <div>
-                            <div className="text-[10px] text-slate-400 uppercase font-bold">
+                          <div className="flex flex-col justify-center min-w-[78px]">
+                            <div className="text-[9.5px] leading-none text-slate-400 uppercase font-bold mb-1 whitespace-nowrap">
                               Sisa Gudang
                             </div>
-                            <div className={`text-base font-black ${
+                            <div className={`text-sm leading-none font-black whitespace-nowrap ${
                               group.totalRemaining > 0 ? "text-emerald-700" : "text-slate-400"
                             }`}>
-                              {group.totalRemaining} <span className="text-[10px] font-normal text-slate-500">Unit</span>
+                              {group.totalRemaining} <span className="text-[10px] font-semibold text-slate-500">Unit</span>
                             </div>
                           </div>
 
-                          <div className="w-16 hidden sm:block">
+                          <div className="w-16 shrink-0 hidden sm:flex flex-col justify-center">
                             <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden border border-slate-200">
                               <div 
                                 className={`h-full rounded-full transition-all duration-300 ${
@@ -1437,7 +1436,7 @@ export default function StockOnWarehouseView({
                                 style={{ width: `${Math.min(100, group.remainingPercent)}%` }}
                               />
                             </div>
-                            <div className="text-[9px] text-slate-400 text-center mt-0.5">
+                            <div className="text-[9px] leading-none text-slate-400 text-center mt-1 whitespace-nowrap">
                               {group.remainingPercent}% Sisa
                             </div>
                           </div>
@@ -1450,10 +1449,10 @@ export default function StockOnWarehouseView({
                           return (
                             <button
                               onClick={() => toggleExpand(group.groupKey)}
-                              className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                              className={`px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 min-w-[172px] whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
                                 isExpanded 
-                                  ? "bg-slate-900 text-white" 
-                                  : "bg-slate-100 hover:bg-slate-200 text-slate-700"
+                                  ? "bg-slate-900 border-slate-900 text-white" 
+                                  : "bg-slate-100 hover:bg-slate-200 border-slate-200/80 text-slate-700"
                               }`}
                             >
                               <span>
@@ -1464,7 +1463,7 @@ export default function StockOnWarehouseView({
                                     : `Rincian (${availableItemsCount} Item di Gudang)`
                                 }
                               </span>
-                              <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isExpanded ? "rotate-180" : ""}`} />
+                              <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform ${isExpanded ? "rotate-180" : ""}`} />
                             </button>
                           );
                         })()}
