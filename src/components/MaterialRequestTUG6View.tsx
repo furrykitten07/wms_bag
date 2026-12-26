@@ -1309,7 +1309,7 @@ export default function MaterialRequestTUG6View({
           <table className="w-full text-left border-collapse min-w-[1200px]">
             <thead>
               <tr className="bg-slate-50 text-slate-700 text-[10px] font-mono uppercase tracking-wider border-b border-slate-200 sticky top-0 z-10">
-                <th className="py-4 px-4 font-black w-12 text-center bg-slate-50">
+                <th className="py-3.5 px-3 font-black w-10 text-center bg-slate-50">
                   <input
                     type="checkbox"
                     className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer accent-indigo-600"
@@ -1321,15 +1321,15 @@ export default function MaterialRequestTUG6View({
                     title="Pilih Semua di Halaman Ini"
                   />
                 </th>
-                <th className="py-4 px-6 font-black w-16 text-center">NO</th>
-                <th className="py-4 px-6 font-semibold">No. Request (TUG 6)</th>
-                <th className="py-4 px-6 font-semibold">Tanggal Pengajuan</th>
-                <th className="py-4 px-6 font-semibold">Kapal Penerima</th>
-                <th className="py-4 px-6 font-semibold">Pemohon</th>
-                <th className="py-4 px-6 font-semibold text-center">Kuantitas Item</th>
-                <th className="py-4 px-6 font-semibold">Work Order No.</th>
-                <th className="py-4 px-6 font-semibold">Status Approval</th>
-                <th className="py-4 px-6 font-semibold text-right no-print w-40">Actions</th>
+                <th className="py-3.5 px-2.5 font-black w-11 text-center">NO</th>
+                <th className="py-3.5 px-3.5 font-semibold whitespace-nowrap">No. Request (TUG 6)</th>
+                <th className="py-3.5 px-3.5 font-semibold whitespace-nowrap">Tanggal Pengajuan</th>
+                <th className="py-3.5 px-3.5 font-semibold">Kapal Penerima</th>
+                <th className="py-3.5 px-3.5 font-semibold">Pemohon</th>
+                <th className="py-3.5 px-3 font-semibold text-center whitespace-nowrap">Kuantitas Item</th>
+                <th className="py-3.5 px-3.5 font-semibold whitespace-nowrap">Work Order No.</th>
+                <th className="py-3.5 px-3.5 font-semibold whitespace-nowrap">Status Approval</th>
+                <th className="py-3.5 px-3.5 font-semibold text-right no-print w-32 whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
@@ -1384,7 +1384,7 @@ export default function MaterialRequestTUG6View({
                         isSelected ? "bg-rose-50/60" : "hover:bg-slate-50/70"
                       }`}
                     >
-                      <td className="py-4.5 px-4 text-center" onClick={(e) => e.stopPropagation()}>
+                      <td className="py-4 px-3 text-center" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
                           className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer accent-indigo-600"
@@ -1392,17 +1392,17 @@ export default function MaterialRequestTUG6View({
                           onChange={(e) => handleToggleSelectRow(mr.id, e)}
                         />
                       </td>
-                      <td className="py-4.5 px-6 text-center font-mono text-slate-400 font-bold">{(tugPage - 1) * tugPerPage + idx + 1}</td>
+                      <td className="py-4 px-2.5 text-center font-mono text-slate-400 font-bold">{(tugPage - 1) * tugPerPage + idx + 1}</td>
                       <td 
                         onClick={() => handleViewDetails(mr)}
-                        className="py-4.5 px-6 font-mono font-black text-indigo-600 hover:underline cursor-pointer"
+                        className="py-4 px-3.5 font-mono font-black text-indigo-600 hover:underline cursor-pointer whitespace-nowrap"
                       >
                         {mr.request_number}
                       </td>
-                      <td className="py-4.5 px-6 text-slate-650 font-medium">{dateStr}</td>
-                      <td className="py-4.5 px-6 text-slate-900 font-bold font-sans">{mr.vessel_name}</td>
-                      <td className="py-4.5 px-6 text-slate-700 font-semibold">{mr.requester_name}</td>
-                      <td className="py-4.5 px-6 text-center font-mono font-bold">
+                      <td className="py-4 px-3.5 text-slate-650 font-medium whitespace-nowrap">{dateStr}</td>
+                      <td className="py-4 px-3.5 text-slate-900 font-bold font-sans min-w-[130px]">{mr.vessel_name}</td>
+                      <td className="py-4 px-3.5 text-slate-700 font-semibold min-w-[125px]">{mr.requester_name}</td>
+                      <td className="py-4 px-3 text-center font-mono font-bold whitespace-nowrap">
                         {(() => {
                           const critCount = getRequestCriticalCount(mr);
                           const totalItems = (mr.items || []).length;
@@ -1415,25 +1415,25 @@ export default function MaterialRequestTUG6View({
                                   setSelectedSPKForCritical(mr.spk_number || mr.work_order_ref || "");
                                   setIsCriticalModalOpen(true);
                                 }}
-                                className="inline-flex items-center gap-1.5 bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 px-2.5 py-1 rounded-full text-[10px] font-black font-mono transition-colors shadow-2xs cursor-pointer"
+                                className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 px-3 py-1 rounded-full text-[10.5px] font-black font-mono transition-colors shadow-2xs cursor-pointer"
                                 title="Klik untuk membuka analisis item critical untuk SPK ini"
                               >
-                                <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse"></span>
+                                <span className="w-1.5 h-1.5 rounded-full bg-rose-600 animate-pulse shrink-0"></span>
                                 <span>{critCount} Critical</span>
                                 <span className="text-rose-400 font-normal">/ {totalItems}</span>
                               </button>
                             );
                           }
                           return (
-                            <span className="inline-flex items-center gap-1 bg-slate-100 text-slate-600 px-2.5 py-1 rounded-full text-[10px] font-mono">
+                            <span className="inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 bg-slate-100 text-slate-600 border border-slate-200 px-3 py-1 rounded-full text-[10.5px] font-mono">
                               {totalItems} Item
                             </span>
                           );
                         })()}
                       </td>
-                      <td className="py-4.5 px-6 font-mono text-rose-600 font-bold text-[11.5px]">{mr.work_order_ref || "-"}</td>
-                      <td className="py-4.5 px-6">{renderApprovalStatus(mr)}</td>
-                      <td className="py-4.5 px-6 text-right no-print relative">
+                      <td className="py-4 px-3.5 font-mono text-rose-600 font-bold text-[11px] whitespace-nowrap">{mr.work_order_ref || "-"}</td>
+                      <td className="py-4 px-3.5">{renderApprovalStatus(mr)}</td>
+                      <td className="py-4 px-3.5 text-right no-print relative whitespace-nowrap">
                         <div className="flex items-center justify-end">
                           <div className="relative inline-block text-left">
                             <button

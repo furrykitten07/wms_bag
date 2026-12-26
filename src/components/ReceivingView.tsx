@@ -2541,15 +2541,15 @@ export default function ReceivingView({
                       title="Pilih Semua di Halaman Ini"
                     />
                   </th>
-                  <th className="p-3.5 w-10 text-center bg-slate-50">NO</th>
-                  <th className="p-3.5">No. SPK / Ref Pekerjaan</th>
-                  <th className="p-3.5">No. Surat Jalan (DN)</th>
-                  <th className="p-3.5">Vendor &amp; Kapal Tujuan</th>
-                  <th className="p-3.5 text-center">Bukti Foto Fisik</th>
-                  <th className="p-3.5">Jumlah Item &amp; QTY Datang</th>
-                  <th className="p-3.5">Tanggal Penerimaan</th>
-                  <th className="p-3.5 text-center">Status Verifikasi</th>
-                  <th className="p-3.5 text-right no-print">Aksi &amp; Detail</th>
+                  <th className="p-3 w-10 text-center bg-slate-50">NO</th>
+                  <th className="p-3 whitespace-nowrap">No. SPK / Ref Pekerjaan</th>
+                  <th className="p-3 whitespace-nowrap">No. Surat Jalan (DN)</th>
+                  <th className="p-3">Vendor &amp; Kapal Tujuan</th>
+                  <th className="p-3 text-center whitespace-nowrap">Bukti Foto Fisik</th>
+                  <th className="p-3">Jumlah Item &amp; QTY Datang</th>
+                  <th className="p-3 whitespace-nowrap">Tanggal Penerimaan</th>
+                  <th className="p-3 text-center whitespace-nowrap">Status Verifikasi</th>
+                  <th className="p-3 text-right no-print whitespace-nowrap">Aksi &amp; Detail</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-semibold text-slate-800">
@@ -2575,8 +2575,8 @@ export default function ReceivingView({
                           onChange={(e) => handleToggleSelectRow(item.id, e)}
                         />
                       </td>
-                      <td className="p-3.5 text-center text-slate-500 font-mono font-bold">{(recPage - 1) * recPerPage + idx + 1}</td>
-                      <td className="p-3.5 font-mono text-blue-700 font-extrabold">
+                      <td className="p-3 text-center text-slate-500 font-mono font-bold">{(recPage - 1) * recPerPage + idx + 1}</td>
+                      <td className="p-3 font-mono text-blue-700 font-extrabold whitespace-nowrap">
                         {item.spk_number || item.purchase_order_num}
                         {item.spk_number && (
                           <span className="block text-[9px] text-emerald-700 font-mono font-bold">
@@ -2584,7 +2584,7 @@ export default function ReceivingView({
                           </span>
                         )}
                       </td>
-                      <td className="p-3.5 font-mono text-slate-600">{item.delivery_note_num}</td>
+                      <td className="p-3 font-mono text-slate-600 whitespace-nowrap">{item.delivery_note_num}</td>
                       <td className="p-3.5 truncate max-w-[190px]">
                         <span className="font-bold text-slate-900 block truncate" title={item.vendor_name}>{item.vendor_name}</span>
                         {(() => {
@@ -2690,7 +2690,7 @@ export default function ReceivingView({
                           }
                         </span>
                         {item.keeper_notes && (
-                          <div className="mt-1 text-[10px] font-medium text-slate-700 bg-slate-100/90 px-2 py-0.5 rounded border border-slate-250 truncate max-w-[240px]" title={item.keeper_notes}>
+                          <div className="mt-1 text-[10px] font-medium text-slate-700 bg-slate-100/90 px-2 py-0.5 rounded border border-slate-200 truncate max-w-[230px]" title={item.keeper_notes}>
                             <span className="font-bold text-slate-900 font-mono">Notes:</span> {item.keeper_notes}
                           </div>
                         )}
@@ -2701,8 +2701,8 @@ export default function ReceivingView({
                           </div>
                         )}
                       </td>
-                      <td className="p-3.5 font-mono text-slate-600 text-xs">
-                        <div className="flex items-center gap-1.5">
+                      <td className="p-3 font-mono text-slate-600 text-xs whitespace-nowrap">
+                        <div className="flex items-center gap-1.5 whitespace-nowrap">
                           <Calendar className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                           <span className="font-bold text-slate-800">
                             {(() => {
@@ -2717,8 +2717,8 @@ export default function ReceivingView({
                           </span>
                         </div>
                       </td>
-                      <td className="p-3.5 text-center">
-                        <span className={`px-2.5 py-1 rounded text-[9.5px] uppercase font-black tracking-wider shadow-2xs inline-flex items-center gap-1.5 ${
+                      <td className="p-3 text-center whitespace-nowrap">
+                        <span className={`px-3 py-1.5 rounded-lg text-[10px] uppercase font-black tracking-wider shadow-2xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
                           item.status === ReceivingStatus.ACCEPTED || item.status === ReceivingStatus.VERIFIED
                             ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
                             : item.status === ReceivingStatus.PARTIAL_REJECT 
@@ -2750,7 +2750,7 @@ export default function ReceivingView({
                           )}
                         </span>
                       </td>
-                      <td className="p-3.5 text-right no-print relative" onClick={(e) => e.stopPropagation()}>
+                      <td className="p-3 text-right no-print relative whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <div className="relative inline-block text-left">
                           <button
                             type="button"
